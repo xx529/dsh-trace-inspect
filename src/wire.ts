@@ -14,6 +14,8 @@
  *   - text fields are clipped to TEXT_CAP; injected context messages (a
  *     `user/message` whose source is not `user`) to CONTEXT_CAP; tool
  *     arguments to ARGS_CAP and each tool-result text block to RESULT_CAP.
+ *   - a user message also carries `textBytes` (its PRE-clip text length), so
+ *     the trail's input row can show an exact `还有 N 字符` budget.
  *   - an injected message's `source` keeps the fields the panel renders:
  *     `form`, `sections`, `name`, `changes[].path`, `references[].label`.
  *   - `tool/call` carries the (clipped) full arguments plus argsBytes /
@@ -100,6 +102,23 @@ function projectContent(content: unknown, cap: number): string | Array<{ type: '
     out.push({ type: 'text', text: clipText(b.text, cap) })
   }
   return out.length > 0 ? out : undefined
+}
+
+/**
+ * PRE-clip character count of the text the fold shows for a `user/message`:
+ * the bare string, or its first non-empty text block. Mirrors the client's
+ * `contentText` (a user row previews that one text), so `textBytes` stays the
+ * real message length even when `projectContent` clipped it (v0.12.12).
+ */
+function textLengthOf(content: unknown): number {
+  if (typeof content === 'string') return content.length
+  if (!Array.isArray(content)) return 0
+  for (const block of content) {
+    const b = record(block)
+    if (b === undefined || b.type !== 'text' || typeof b.text !== 'string' || b.text.trim().length === 0) continue
+    return b.text.length
+  }
+  return 0
 }
 
 /**
@@ -289,6 +308,14 @@ export function projectEvent(event: SessionEventLike): SessionEventLike {
       const content = projectContent(data.content, cap)
       if (content !== undefined) out.content = content
       const message = record(data.message)
+      // v0.12.12: keep the input row's `还有 N 字符` budget exact. `content`
+      // is clipped to TEXT_CAP above, so the fold cannot recover the real
+      // length from it; carry the PRE-clip count of the text it will show.
+      if (kind === 'user') {
+        const textBytes = textLengthOf(data.content)
+          || (message !== undefined && typeof message.content === 'string' ? message.content.length : 0)
+        if (textBytes > 0) out.textBytes = textBytes
+      }
       if (message !== undefined) {
         const m: Record<string, unknown> = {}
         if (typeof message.content === 'string' && message.content.length > 0) {

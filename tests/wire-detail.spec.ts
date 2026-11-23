@@ -377,6 +377,32 @@ describe('v0.10.50: injected context keeps its full text and its source', () => 
     }))
     expect((dataOf(out).content as string).length).toBe(TEXT_CAP + 1)
   })
+
+  it('carries the PRE-clip text length as textBytes for a user bubble (v0.12.12)', () => {
+    const long = '用'.repeat(TEXT_CAP + 500)
+    const out = project(ev({
+      type: 'user/message',
+      seq: 4,
+      data: { content: [{ type: 'text', text: long }], message: { source: { kind: 'user' } } },
+    }))
+    const data = dataOf(out)
+    const content = data.content as Array<{ type: string; text: string }>
+    expect(content[0].text.length).toBe(TEXT_CAP + 1)
+    expect(content[0].text.endsWith('…')).toBe(true)
+    // The exact length survives clipping, so the row's budget stays honest.
+    expect(data.textBytes).toBe(long.length)
+  })
+
+  it('omits textBytes for an injected message and for empty content', () => {
+    const injected = project(ev({
+      type: 'user/message',
+      seq: 5,
+      data: { content: [{ type: 'text', text: 'context' }], source: { kind: 'time-context' } },
+    }))
+    expect(dataOf(injected).textBytes).toBeUndefined()
+    const empty = project(ev({ type: 'user/message', seq: 6, data: { message: { source: { kind: 'user' } } } }))
+    expect(dataOf(empty).textBytes).toBeUndefined()
+  })
 })
 
 describe('regression: fold-facing text fields stay text-only', () => {

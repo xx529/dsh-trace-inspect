@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.12.12] - 2026-11-23
+
+### Fixed
+
+- **输入行的「还有 N 字符」不再恒为 88**：真实日志里用户消息的文本在 `content` 块数组里（`[{type:'text',text}]`），折叠时却回退到 `contentPreview`——它会把文本压到 `PREVIEW_MAX`（120 字符）。于是输入行保存的 `text` 只是 120 字符的单行预览，余额恒等于 `120 - 32 = 88`，与真实输入（实测 3,586 字符）无关。现在由 `contentText` 取第一段非空文本块**原文**，输入项新增 `chars`（真实字符数），整体 fold、增量 `TrailFolder`、无 `turn/start` 的回退折叠、user-mode→turn-mode 切换四条路径都一致携带。
+- **路由回退路径同样精确**：`POST /trace-inspect/api/events` 会把用户内容裁到 `TEXT_CAP`（2048）；wire 现为 `user/message` 增发 `textBytes`（裁剪前长度），输入行按它计数。实测 3,586 字符的输入在两条路径上都显示「还有 3,554 字符」，而不是旧的 88。
+- 附带改善：输入行的 `title` 从 120 字符预览变为真实正文（仍按 `clipTitle` 上限 512）。
+
+### Verification
+
+- 新增 5 条用例：fold 块数组保留全文与 `chars`、wire `textBytes`（含注入/空内容不带）、Tab 输入行按真实长度显示余额。
+- 全量 **661 例 / 25 文件**通过；`pnpm typecheck` 0；`pnpm build` + `check:lib` 通过。
+- 真机会话（`dsh-commander` 首轮 3,586 字符输入）：会话窗口路径与 wire 回退路径均为「还有 3,554 字符」；真实浏览器挂载 `TrailTab` 截图核对 `还有 11,781 字符` = 输入的 11,813 字符减 32。
+
 ## [0.12.11] - 2026-11-20
 
 ### Fixed

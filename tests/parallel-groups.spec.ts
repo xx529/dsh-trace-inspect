@@ -208,7 +208,7 @@ describe('parallelGroupsOf — consecutive same-step runs', () => {
 
   it('non-tool items around a run are ignored, not merged', () => {
     const groups = parallelGroupsOf([
-      { kind: 'input', seq: 1, text: 'go', preview: 'go' },
+      { kind: 'input', seq: 1, text: 'go', preview: 'go', chars: 2 },
       ...toolItems(stepOf(10, 1, 1), stepOf(20, 1, 1)),
       { kind: 'compaction', seq: 30, preview: 'compacted' },
     ])

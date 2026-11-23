@@ -470,6 +470,24 @@ describe('TrailTab', () => {
     expect(Number((rest.textContent ?? '').replace(/[^\d]/g, ''))).toBe(long.length - 32)
   })
 
+  it('a block-array user input reports the real remaining char count (v0.12.12)', async () => {
+    // Real DSH logs carry the message text as a block array, not a bare
+    // string; the fold used to keep only the 120-char preview of it, which
+    // made the budget a constant `120 - 32 = 88` no matter how long the input.
+    const long = `你是 dsh-commander 的实现 agent，工作目录：\n/Users/lzx/Documents/GitHub/dsh-commander\n\n${'补充说明 '.repeat(600)}`
+    renderTab([
+      ev('user/message', 1, { content: [{ type: 'text', text: long }], message: { source: { kind: 'user' } } }),
+      turnStart(2, 1),
+      toolCall(3, 'bash', 'ls', 'c3'),
+      turnEnd(4, 1),
+    ])
+    const row = await screen.findByTestId('ttl-item-input')
+    const rest = within(row).getByTestId('ttl-input-rest')
+    const shown = Number((rest.textContent ?? '').replace(/[^\d]/g, ''))
+    expect(shown).toBe(long.length - 32)
+    expect(shown).not.toBe(88)
+  })
+
   it('follow-latest toggle flips aria-pressed and its label', async () => {
     renderTab(twoTurns())
     await readyTurns(2)

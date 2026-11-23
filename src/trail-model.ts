@@ -48,7 +48,12 @@ export interface SessionEventLike {
 }
 
 export type TurnItem =
-  | { kind: 'input'; seq: number; text: string; preview: string }
+  /**
+   * `chars` is the message's PRE-clip character count (wire `textBytes`),
+   * so the row's `还有 N 字符` budget stays exact even when `text` had to be
+   * clipped to TEXT_CAP on the fallback route (v0.12.12).
+   */
+  | { kind: 'input'; seq: number; text: string; preview: string; chars: number }
   | { kind: 'tool'; step: TrailStep }
   | { kind: 'output'; seq: number; text: string; preview: string }
   | { kind: 'compaction'; seq: number; preview: string }
@@ -296,9 +301,9 @@ export function compact(value: string, max = PREVIEW_MAX): string {
   return `${oneLine.slice(0, max - 1).trimEnd()}…`
 }
 
-/** Extract text from a content block array (first non-empty text block). */
-export function contentPreview(blocks: unknown): string {
-  if (typeof blocks === 'string') return compact(blocks)
+/** Verbatim text of a content value (first non-empty text block, or the bare string). */
+export function contentText(blocks: unknown): string {
+  if (typeof blocks === 'string') return blocks.trim().length > 0 ? blocks : ''
   if (!Array.isArray(blocks)) return ''
   for (const block of blocks) {
     if (
@@ -307,10 +312,16 @@ export function contentPreview(blocks: unknown): string {
       && typeof (block as { text?: unknown }).text === 'string'
       && (block as { text: string }).text.trim().length > 0
     ) {
-      return compact((block as { text: string }).text)
+      return (block as { text: string }).text
     }
   }
   return ''
+}
+
+/** Extract text from a content block array (first non-empty text block). */
+export function contentPreview(blocks: unknown): string {
+  const text = contentText(blocks)
+  return text.length > 0 ? compact(text) : ''
 }
 
 /** Last text block of an assistant message content array. */
@@ -351,6 +362,32 @@ function fullTextOf(content: unknown): string {
     parts.push(b.text)
   }
   return parts.join('\n')
+}
+
+/**
+ * The user's own message text as the event actually carries it (never
+ * compacted). Real `user/message` logs put the text in a block array
+ * (`data.content: [{type:'text',text}]`), so the fold must NOT fall back to
+ * `contentPreview` here: that compacts to PREVIEW_MAX (120) and made the input
+ * row's `还有 N 字符` budget a constant `120 - 32 = 88` (v0.12.12).
+ */
+function userTextOf(data: Record<string, unknown>): string {
+  const direct = contentText(data.content)
+  if (direct.length > 0) return direct
+  const message = record(data.message)
+  return message === null ? '' : contentText(message.content)
+}
+
+/**
+ * The message's pre-clip character count: the wire's `textBytes` when the
+ * fallback route had to clip `content` (>= the text we hold), else the text
+ * itself (session-window path, where events arrive unclipped).
+ */
+function userCharsOf(data: Record<string, unknown>, text: string): number {
+  const declared = data.textBytes
+  return typeof declared === 'number' && Number.isFinite(declared) && declared > text.length
+    ? declared
+    : text.length
 }
 
 /** First non-empty line of a text value (the folded row's one-line account). */
@@ -982,7 +1019,7 @@ export function foldTurns(events: readonly SessionEventLike[]): TrailTurn[] {
 
   const index = new Map<number, Builder>()
   const order: number[] = []
-  const pendingUser: Array<{ seq: number; text: string }> = []
+  const pendingUser: Array<{ seq: number; text: string; chars: number }> = []
   let current: Builder | null = null
   const results = new ResultIndex(
     (builder, step) => { appendItem(builder, { kind: 'tool', step }) },
@@ -1015,7 +1052,7 @@ export function foldTurns(events: readonly SessionEventLike[]): TrailTurn[] {
           for (const pending of pendingUser.splice(0)) {
             builder.input = pending.text
             builder.inputSeq = pending.seq
-            builder.items.unshift({ kind: 'input', seq: pending.seq, text: pending.text, preview: compact(pending.text) })
+            builder.items.unshift({ kind: 'input', seq: pending.seq, text: pending.text, preview: compact(pending.text), chars: pending.chars })
           }
           current = builder
         }
@@ -1032,24 +1069,21 @@ export function foldTurns(events: readonly SessionEventLike[]): TrailTurn[] {
         break
       }
       case 'user/message': {
-        const preview = contentPreview(data.content)
-        if (preview.length === 0) break
         const kind = sourceKindOf(event, data)
-        const text = typeof data.content === 'string'
-          ? data.content
-          : (typeof data.message === 'object' && data.message !== null
-            && typeof (data.message as { content?: unknown }).content === 'string'
-            ? (data.message as { content: string }).content
-            : preview)
         if (kind === 'user') {
+          const text = userTextOf(data)
+          if (text.length === 0) break
+          const chars = userCharsOf(data, text)
           if (current === null) {
-            pendingUser.push({ seq, text })
+            pendingUser.push({ seq, text, chars })
           } else {
             current.input = text
             current.inputSeq = seq
-            appendItem(current, { kind: 'input', seq, text, preview })
+            appendItem(current, { kind: 'input', seq, text, preview: compact(text), chars })
           }
         } else if (current !== null) {
+          const preview = contentPreview(data.content)
+          if (preview.length === 0) break
           // v0.10.46: an injection is a first-class row now, not just a count.
           const context = contextItemOf(data, seq)
           if (context !== null) {
@@ -1107,7 +1141,7 @@ export function foldTurns(events: readonly SessionEventLike[]): TrailTurn[] {
     const builder = newBuilder(null)
     builder.input = pending.text
     builder.inputSeq = pending.seq
-    appendItem(builder, { kind: 'input', seq: pending.seq, text: pending.text, preview: compact(pending.text) })
+    appendItem(builder, { kind: 'input', seq: pending.seq, text: pending.text, preview: compact(pending.text), chars: pending.chars })
     out.push(finishBuilder(builder, counter, pending.seq))
     counter += 1
   }
@@ -1142,14 +1176,14 @@ export function foldByUserBoundaries(events: readonly SessionEventLike[]): Trail
       const kind = sourceKindOf(event, data)
       if (kind !== 'user') continue
       close()
-      const text = typeof data.content === 'string' ? data.content : contentPreview(data.content)
+      const text = userTextOf(data)
       if (text.length === 0) continue
       builder = newBuilder(null)
       builder.startSeq = seq
       builder.startedAt = time
       builder.input = text
       builder.inputSeq = seq
-      appendItem(builder, { kind: 'input', seq, text, preview: compact(text) })
+      appendItem(builder, { kind: 'input', seq, text, preview: compact(text), chars: userCharsOf(data, text) })
       continue
     }
     if (builder === null) continue
@@ -1214,7 +1248,7 @@ export class TrailFolder {
   private readonly builders = new Map<number, Builder>()
   private readonly order: number[] = []
   private readonly frozen: Array<TrailTurn | null> = []
-  private readonly pendingUser: Array<{ seq: number; text: string }> = []
+  private readonly pendingUser: Array<{ seq: number; text: string; chars: number }> = []
   private current: Builder | null = null
 
   // user-mode state
@@ -1315,7 +1349,7 @@ export class TrailFolder {
       const builder = newBuilder(null)
       builder.input = pending.text
       builder.inputSeq = pending.seq
-      appendItem(builder, { kind: 'input', seq: pending.seq, text: pending.text, preview: compact(pending.text) })
+      appendItem(builder, { kind: 'input', seq: pending.seq, text: pending.text, preview: compact(pending.text), chars: pending.chars })
       out.push(finishBuilder(builder, counter, pending.seq))
       counter += 1
     }
@@ -1413,7 +1447,7 @@ export class TrailFolder {
         for (const pending of this.pendingUser.splice(0)) {
           builder.input = pending.text
           builder.inputSeq = pending.seq
-          builder.items.unshift({ kind: 'input', seq: pending.seq, text: pending.text, preview: compact(pending.text) })
+          builder.items.unshift({ kind: 'input', seq: pending.seq, text: pending.text, preview: compact(pending.text), chars: pending.chars })
         }
         this.current = builder
         this.markDirty(builder)
@@ -1431,25 +1465,22 @@ export class TrailFolder {
         break
       }
       case 'user/message': {
-        const preview = contentPreview(data.content)
-        if (preview.length === 0) break
         const kind = sourceKindOf({ type, seq, data }, data)
-        const text = typeof data.content === 'string'
-          ? data.content
-          : (typeof data.message === 'object' && data.message !== null
-            && typeof (data.message as { content?: unknown }).content === 'string'
-            ? (data.message as { content: string }).content
-            : preview)
         if (kind === 'user') {
+          const text = userTextOf(data)
+          if (text.length === 0) break
+          const chars = userCharsOf(data, text)
           if (this.current === null) {
-            this.pendingUser.push({ seq, text })
+            this.pendingUser.push({ seq, text, chars })
           } else {
             this.current.input = text
             this.current.inputSeq = seq
-            appendItem(this.current, { kind: 'input', seq, text, preview })
+            appendItem(this.current, { kind: 'input', seq, text, preview: compact(text), chars })
             this.markDirty(this.current)
           }
         } else if (this.current !== null) {
+          const preview = contentPreview(data.content)
+          if (preview.length === 0) break
           const context = contextItemOf(data, seq)
           if (context !== null) {
             this.current.contexts.push({ seq, text: context.text, preview: context.summary })
@@ -1520,14 +1551,14 @@ export class TrailFolder {
       const kind = sourceKindOf({ type, seq, data }, data)
       if (kind !== 'user') return
       this.closeUserTurn()
-      const text = typeof data.content === 'string' ? data.content : contentPreview(data.content)
+      const text = userTextOf(data)
       if (text.length === 0) return
       const builder = newBuilder(null)
       builder.startSeq = seq
       builder.startedAt = time
       builder.input = text
       builder.inputSeq = seq
-      appendItem(builder, { kind: 'input', seq, text, preview: compact(text) })
+      appendItem(builder, { kind: 'input', seq, text, preview: compact(text), chars: userCharsOf(data, text) })
       this.userActive = builder
       this.userActiveTurn = null
       return
@@ -1562,20 +1593,18 @@ export class TrailFolder {
    * nothing while no turn is open. Statistics reset accordingly.
    */
   private flipToTurnMode(): void {
-    const pending: Array<{ seq: number; text: string }> = []
-    const take = (turn: TrailTurn): void => {
-      for (const item of turn.items) {
+    const pending: Array<{ seq: number; text: string; chars: number }> = []
+    const take = (items: readonly TurnItem[]): void => {
+      for (const item of items) {
         if (item.kind === 'input') {
-          pending.push({ seq: item.seq, text: item.text })
+          pending.push({ seq: item.seq, text: item.text, chars: item.chars })
           return
         }
       }
     }
-    for (const turn of this.userClosed) take(turn)
+    for (const turn of this.userClosed) take(turn.items)
     // Read the active builder directly: it may never have been snapshot()'d.
-    if (this.userActive !== null && this.userActive.inputSeq !== null) {
-      pending.push({ seq: this.userActive.inputSeq, text: this.userActive.input })
-    }
+    if (this.userActive !== null) take(this.userActive.items)
     this.userClosed.length = 0
     this.userClosedBuilders.length = 0
     this.userActive = null

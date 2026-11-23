@@ -2,7 +2,7 @@
  * fold-turns.spec.ts — pure folding model coverage (≈20 cases).
  */
 import { describe, expect, it } from 'vitest'
-import { foldTurns, stepsOf, compact } from '../src/trail-model'
+import { foldTurns, stepsOf, compact, PREVIEW_MAX } from '../src/trail-model'
 
 interface Ev {
   type: string
@@ -116,6 +116,41 @@ describe('foldTurns — fields', () => {
   it('user text from data.content block array', () => {
     const turns = foldTurns([user(1, [{ type: 'text', text: 'block text' }]), turnStart(2, 1), turnEnd(3, 1)])
     expect(turns[0].inputPreview).toBe('block text')
+  })
+
+  it('keeps the WHOLE block-array message for the input row (v0.12.12)', () => {
+    const long = `你是 dsh-commander 的实现 agent，工作目录：\n${'补充说明 '.repeat(600)}`
+    const turns = foldTurns([user(1, [{ type: 'text', text: long }]), turnStart(2, 1), turnEnd(3, 1)])
+    const input = turns[0].items[0]
+    expect(input.kind).toBe('input')
+    if (input.kind !== 'input') return
+    // Real logs carry the text in a block array; the fold used to store the
+    // 120-char one-line preview here, so `还有 N 字符` was always 88.
+    expect(input.text).toBe(long)
+    expect(input.chars).toBe(long.length)
+    expect(input.preview).toBe(compact(long))
+    expect(input.preview.length).toBeLessThanOrEqual(PREVIEW_MAX)
+    // The header preview stays the compacted one-liner.
+    expect(turns[0].inputPreview).toBe(compact(long))
+  })
+
+  it('uses the wire pre-clip textBytes when the route clipped the message', () => {
+    const full = 'x'.repeat(3586)
+    const clipped = `${full.slice(0, 2048)}…`
+    const turns = foldTurns([
+      ev('user/message', 1, {
+        content: [{ type: 'text', text: clipped }],
+        textBytes: full.length,
+        message: { source: { kind: 'user' } },
+      }),
+      turnStart(2, 1),
+      turnEnd(3, 1),
+    ])
+    const input = turns[0].items[0]
+    expect(input.kind).toBe('input')
+    if (input.kind !== 'input') return
+    expect(input.text).toBe(clipped)
+    expect(input.chars).toBe(full.length)
   })
 
   it('assistant text from data.message.content (block array, last text wins)', () => {

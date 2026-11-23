@@ -740,7 +740,11 @@ const TurnRow = React.memo(function TurnRow(props: TurnRowProps): React.ReactEle
   const renderInputRow = (item: Extract<TurnItem, { kind: 'input' }>): React.ReactElement => {
     const text = item.text
     const flat = outputPreviewText(text)
-    const rest = text.length > OUTPUT_PREVIEW_CHARS ? text.length - OUTPUT_PREVIEW_CHARS : 0
+    // v0.12.12: count against the message's REAL length (`item.chars`, from the
+    // wire's pre-clip `textBytes` when `content` was clipped), never against
+    // the folded text: on block-array content that text used to be the 120-char
+    // one-line preview, so the budget was always a bogus `120 - 32 = 88`.
+    const rest = item.chars > OUTPUT_PREVIEW_CHARS ? item.chars - OUTPUT_PREVIEW_CHARS : 0
     return (
       <button
         type="button"
