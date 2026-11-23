@@ -273,7 +273,7 @@ export function markdownLabels(lang: Lang): MarkdownLabels   // 同一 lang 必�
 </div>
 ```
 - `tone`：`step.kind === 'error' || step.result?.isError === true` → `'red'`，否则沿用 `toolDotClass(step.name)`。
-- **点击行 = 展开/收起（不再跳转）**；`↗` 按钮 = 跳转（复用现有 `onJump(targetFor(...), turn)`，含 turn 锚点）。`Alt+点击` = 多开，否则同时只开 1 个。
+- **点击行 = 展开/收起（不再跳转）**；`↗` 按钮 = 跳转（复用现有 `onJump(targetFor(...), turn)`，含 turn 锚点）。展开与收起都是**针对被点那一行**的独立切换：再点一次该行（或该行明细的 ✕ / `ArrowLeft`）才收起，点开另一个工具不会自动关掉已展开的明细（v0.12.13 起；此前为「非 Alt 同时只开 1 个」的独占手风琴）。
 - 状态：`openSeqs: Set<number>`（key = step.seq）、`resultView: Map<number, 'rendered'|'raw'>`（首次展开按 `defaultViewForTool(step.name)` 播种，用户切换后记住）。会话切换或 tab 隐藏时清空。
 - 筛选变化时把已展开但被筛掉的 seq 从 `openSeqs` 移除。
 - `StepDetail`（`React.memo`）：

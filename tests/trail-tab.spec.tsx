@@ -606,17 +606,22 @@ describe('TrailTab', () => {
     expect(screen.queryByTestId('ttl-detail')).toBeNull()
   })
 
-  it('plain click keeps one band open; Alt+click opens several (AC8)', async () => {
+  it('clicking another step keeps the earlier band open; a second click collapses only that row (AC8)', async () => {
     renderTab(threeSteps())
     const steps = await screen.findAllByTestId('ttl-step')
     expect(steps.length).toBe(3)
     fireEvent.click(steps[0])
     expect(await screen.findAllByTestId('ttl-detail')).toHaveLength(1)
+    // Opening a different tool must not auto-close what the user already opened.
     fireEvent.click(steps[1])
-    expect(screen.getAllByTestId('ttl-detail')).toHaveLength(1)
-    expect(screen.getAllByTestId('ttl-step-wrap')[1].getAttribute('data-open')).toBe('true')
-    fireEvent.click(steps[0], { altKey: true })
     expect(screen.getAllByTestId('ttl-detail')).toHaveLength(2)
+    expect(screen.getAllByTestId('ttl-step-wrap')[0].getAttribute('data-open')).toBe('true')
+    expect(screen.getAllByTestId('ttl-step-wrap')[1].getAttribute('data-open')).toBe('true')
+    // Collapsing is explicit: the clicked row closes, its neighbour survives.
+    fireEvent.click(steps[0])
+    expect(screen.getAllByTestId('ttl-detail')).toHaveLength(1)
+    expect(screen.getAllByTestId('ttl-step-wrap')[0].getAttribute('data-open')).toBeNull()
+    expect(screen.getAllByTestId('ttl-step-wrap')[1].getAttribute('data-open')).toBe('true')
   })
 
   it('ArrowRight expands and ArrowLeft collapses the step (AC18)', async () => {
@@ -628,6 +633,18 @@ describe('TrailTab', () => {
     fireEvent.keyDown(step, { key: 'ArrowLeft' })
     expect(screen.queryByTestId('ttl-detail')).toBeNull()
     expect(step.getAttribute('aria-expanded')).toBe('false')
+  })
+
+  it('keyboard open keeps other bands open; ArrowLeft closes only the focused step', async () => {
+    renderTab(threeSteps())
+    const steps = await screen.findAllByTestId('ttl-step')
+    fireEvent.keyDown(steps[0], { key: 'ArrowRight' })
+    fireEvent.keyDown(steps[1], { key: 'ArrowRight' })
+    expect(await screen.findAllByTestId('ttl-detail')).toHaveLength(2)
+    fireEvent.keyDown(steps[0], { key: 'ArrowLeft' })
+    expect(screen.getAllByTestId('ttl-detail')).toHaveLength(1)
+    expect(steps[0].getAttribute('aria-expanded')).toBe('false')
+    expect(steps[1].getAttribute('aria-expanded')).toBe('true')
   })
 
   it('renders a Markdown result in 摘要 and keeps the wire text on 原始 (v0.10.29)', async () => {
@@ -986,6 +1003,7 @@ describe('TrailTab', () => {
     expect(screen.getByTestId('ttl-params').textContent).toContain('cmd')
     expect(screen.getByTestId('ttl-params').textContent).toContain('ls')
     // Unparseable arguments degrade to the raw text plus the hint.
+    fireEvent.click(steps[0]) // collapse the first band: only one band at a time in this test
     fireEvent.click(steps[1])
     expect(screen.getAllByTestId('ttl-detail')).toHaveLength(1)
     expect(await screen.findByTestId('ttl-detail-unparsable')).toBeTruthy()
@@ -1006,6 +1024,13 @@ describe('TrailTab', () => {
     ])
     const steps = await screen.findAllByTestId('ttl-step')
     const openStep = async (index: number): Promise<HTMLElement> => {
+      // Bands stay independent (no auto-close), so collapse anything still
+      // open before opening this one: `findByTestId` must resolve to one band.
+      for (const wrap of screen.queryAllByTestId('ttl-step-wrap')) {
+        if (wrap.getAttribute('data-open') === 'true') {
+          fireEvent.click(within(wrap).getByTestId('ttl-step') as HTMLElement)
+        }
+      }
       fireEvent.click(steps[index])
       const band = await screen.findByTestId('ttl-detail')
       expect(within(band).getByTestId('ttl-params')).toBeTruthy()

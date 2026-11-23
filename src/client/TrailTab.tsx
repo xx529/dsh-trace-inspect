@@ -463,7 +463,7 @@ interface StepRowProps {
   lang: Lang
   sessionId: string
   onJump: (target: JumpTarget, turn: TrailTurn) => void
-  onToggleStep: (step: TrailStep, multi: boolean) => void
+  onToggleStep: (step: TrailStep) => void
   onStepOpen: (step: TrailStep) => void
   onStepClose: (step: TrailStep) => void
   onLoadDetail: (seq: number) => Promise<ToolDetailResult>
@@ -511,7 +511,7 @@ const StepRow = React.memo(function StepRow(props: StepRowProps): React.ReactEle
   const title = step.kind === 'error'
     ? step.error
     : (step.argsPreview.length > 0 ? step.argsPreview : desc)
-  /** The band's own ✕ collapses exactly this step (Alt-multi keeps it valid). */
+  /** The band's own ✕ collapses exactly this step. */
   const closeDetail = React.useCallback((): void => { onStepClose(step) }, [onStepClose, step])
   return (
     <div
@@ -528,7 +528,7 @@ const StepRow = React.memo(function StepRow(props: StepRowProps): React.ReactEle
         aria-expanded={open}
         aria-controls={detailId}
         title={clipTitle(title)}
-        onClick={(event) => { onToggleStep(step, event.altKey) }}
+        onClick={() => { onToggleStep(step) }}
         onKeyDown={(event) => {
           if (event.key === 'ArrowRight') {
             event.preventDefault()
@@ -600,7 +600,7 @@ interface TurnRowProps {
   onToggle: (id: string) => void
   onShowEarlier: (id: string) => void
   onJump: (target: JumpTarget, turn: TrailTurn) => void
-  onToggleStep: (step: TrailStep, multi: boolean) => void
+  onToggleStep: (step: TrailStep) => void
   onStepOpen: (step: TrailStep) => void
   onStepClose: (step: TrailStep) => void
   onLoadDetail: (seq: number) => Promise<ToolDetailResult>
@@ -1196,7 +1196,7 @@ export function TrailTab(props: TrailTabProps): React.ReactElement | null {
   const [followLatest, setFollowLatest] = React.useState(true)
   const [followPaused, setFollowPaused] = React.useState(false)
   const [showFullTurn, setShowFullTurn] = React.useState<Set<string>>(new Set())
-  /** Expanded step seqs (inline detail band). Plain click opens exactly one. */
+  /** Expanded step seqs (inline detail band). Each click toggles only its own row. */
   const [openSeqs, setOpenSeqs] = React.useState<ReadonlySet<number>>(() => new Set<number>())
   const listRef = React.useRef<HTMLDivElement | null>(null)
   /**
@@ -1544,28 +1544,27 @@ export function TrailTab(props: TrailTabProps): React.ReactElement | null {
 
   // ── Inline step detail (v0.4.0, 契约 §6) ───────────────────────────────
 
-  /** Row click: toggle one step; without Alt only that step stays open. */
-  const toggleStep = React.useCallback((step: TrailStep, multi: boolean): void => {
+  /**
+   * Row click: toggle exactly this step. Opening another step never closes a
+   * band the user already opened — collapse is always an explicit action on
+   * that same row (click again / ✕ / ArrowLeft).
+   */
+  const toggleStep = React.useCallback((step: TrailStep): void => {
     captureScrollAnchor()
     setOpenSeqs((current) => {
       const next = new Set(current)
-      if (next.has(step.seq)) {
-        next.delete(step.seq)
-        return next
-      }
-      if (!multi) next.clear()
-      next.add(step.seq)
+      if (next.has(step.seq)) next.delete(step.seq)
+      else next.add(step.seq)
       return next
     })
   }, [])
 
-  /** ArrowRight: open (never close) this step, exclusive unless Alt is held. */
-  const openStep = React.useCallback((step: TrailStep, multi = false): void => {
+  /** ArrowRight: open (never close) this step, keeping every other band open. */
+  const openStep = React.useCallback((step: TrailStep): void => {
     captureScrollAnchor()
     setOpenSeqs((current) => {
-      if (current.has(step.seq) && (multi || current.size === 1)) return current
+      if (current.has(step.seq)) return current
       const next = new Set(current)
-      if (!multi) next.clear()
       next.add(step.seq)
       return next
     })
