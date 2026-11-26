@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.12.15] - 2026-11-26
+
+### Changed
+
+- **压缩行的角色词改为英文 `compact`**：中英词典统一为 `compact`（此前中文 `压缩`、英文 `Fold`），与同一列里的 `context` / `bash` / `input` 等角色词一致；`ttl-compaction-role` testid 与 `.ttl-foldRole` 样式不变。
+
+### Verification
+
+- `trail-tab.spec.tsx` 的角色列断言改为 `compact`；全量 **663 例 / 25 文件**通过；`pnpm typecheck` 0；`pnpm build` 通过，`lib/` 同步更新。
+- 重跑 `.verify/fold-row-shot.mjs`（真实 `TrailTab` + 真实样式表）：压缩行角色列显示 `compact`，行高与预览左缘仍与相邻行一致。
+
 ## [0.12.14] - 2026-11-26
 
 ### Fixed

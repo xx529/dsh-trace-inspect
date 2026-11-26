@@ -68,7 +68,7 @@ export interface Dict {
   context: string
   contextCount: (n: number) => string
   compaction: string
-  /** Short compaction label for the row tag column. */
+  /** Short compaction label for the row role column (English, like `context`). */
   compactionTag: string
   jumpProgress: (n: number) => string
   jumpDone: string
@@ -180,7 +180,7 @@ const zh: Dict = {
   context: '上下文',
   contextCount: (n) => `${n} 条`,
   compaction: '压缩检查点',
-  compactionTag: '压缩',
+  compactionTag: 'compact',
   jumpProgress: (n) => `正在定位更早的对话（已加载 ${n} 页）…`,
   jumpDone: '已定位',
   jumpFailed: '无法定位该消息',
@@ -278,7 +278,7 @@ const en: Dict = {
   context: 'Context',
   contextCount: (n) => `${n} items`,
   compaction: 'Compaction checkpoint',
-  compactionTag: 'Fold',
+  compactionTag: 'compact',
   jumpProgress: (n) => `Locating earlier conversation (loaded ${n} page${n === 1 ? '' : 's'})…`,
   jumpDone: 'Located',
   jumpFailed: 'Could not locate that message',

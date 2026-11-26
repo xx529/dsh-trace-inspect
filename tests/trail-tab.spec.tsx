@@ -1915,7 +1915,7 @@ describe('TrailTab', () => {
     const icon = row.querySelector('.ttl-stepIcon svg')
     expect(icon?.querySelectorAll('path').length).toBe(2)
     expect(row.querySelector('.ttl-stepIcon')?.className).toContain('ttl-foldIcon')
-    expect(screen.getByTestId('ttl-compaction-role').textContent).toBe('Fold')
+    expect(screen.getByTestId('ttl-compaction-role').textContent).toBe('compact')
     const preview = screen.getByTestId('ttl-compaction-preview')
     expect(preview.className).toContain('ttl-msgPreview')
     // Raw Markdown never leaks into the list: heading hashes and list bullets
