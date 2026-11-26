@@ -1897,6 +1897,34 @@ describe('TrailTab', () => {
     expect(body.textContent?.length ?? 0).toBeGreaterThan(long.length * 0.9)
   })
 
+  it('a compaction checkpoint sits on the shared row grid with a flattened one-line preview (v0.12.14)', async () => {
+    renderTab([
+      user(1, 'go'),
+      turnStart(2, 1),
+      ev('compaction/summary', 3, {
+        summary: [{ type: 'text', text: '## Primary Request and Intent\n\n- fold the native shell ball\n- unify the rows' }],
+      }),
+      toolCall(4, 'bash', 'ls'),
+      turnEnd(5, 1),
+    ])
+    const row = await screen.findByTestId('ttl-item-compaction')
+    // Same 32px message grid as the input / output / context rows: rail, icon
+    // chip, role column and a single-line ellipsized preview.
+    expect(row.className).toContain('ttl-msgRow')
+    expect(row.querySelector('.ttl-stepRail')).toBeTruthy()
+    const icon = row.querySelector('.ttl-stepIcon svg')
+    expect(icon?.querySelectorAll('path').length).toBe(2)
+    expect(row.querySelector('.ttl-stepIcon')?.className).toContain('ttl-foldIcon')
+    expect(screen.getByTestId('ttl-compaction-role').textContent).toBe('Fold')
+    const preview = screen.getByTestId('ttl-compaction-preview')
+    expect(preview.className).toContain('ttl-msgPreview')
+    // Raw Markdown never leaks into the list: heading hashes and list bullets
+    // are stripped, the whitespace collapsed to one line.
+    expect(preview.textContent).toBe('Primary Request and Intent fold the native shell ball unify the rows')
+    // The tooltip keeps the verbatim folded preview.
+    expect(row.getAttribute('title')).toContain('## Primary Request and Intent')
+  })
+
   it('the MCP cluster draws the official MCP mark (v0.10.55)', async () => {
     renderTab([
       user(1, 'shot the frame'),

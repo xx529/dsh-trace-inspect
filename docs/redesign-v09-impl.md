@@ -112,7 +112,7 @@ div.ttl-parallel[data-testid=ttl-parallel-group]
 ### 2.5 输入/输出/状态
 - 输入行：`.ttl-item.ttl-itemInput`（蓝点 + 输入 2 行 + 定位），沿用 testid `ttl-item-input`。
 - 输出行：`.ttl-item.ttl-itemOutput`（绿点 + 2 行 + 展开），testid `ttl-item-output`；展开体 `ttl-output-body`。
-- 压缩提示：`ttl-item-compaction`。
+- 压缩提示：`ttl-item-compaction`（v0.12.14 起改用与输入/输出/context 行相同的 `.ttl-msgRow` 32px 栅格：rail + 图标 chip + 「压缩」角色列 + 单行扁平预览，不再用 2 行 `.ttl-item`）。
 - 底部状态条：`.ttl-statusbar`（同步点 + 只读文案 + seq）。
 - 空/加载/错误：`.ttl-skeleton`（3 行骨架 + 底部「正在读取事件流…」）、`.ttl-empty`（图标+标题+说明）、`.ttl-errorCard`（红图标+错误码+重试/日志按钮）。
 - 保留 `ttl-to-bottom`、`ttl-jump-banner`、`ttl-show-earlier`、`ttl-status`、`ttl-error`、`ttl-empty-filtered` 等 testid。

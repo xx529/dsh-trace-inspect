@@ -107,8 +107,39 @@ function contextIcon(): React.ReactElement {
   )
 }
 
+/**
+ * Fold glyph for a compaction checkpoint (Lucide `chevrons-down-up`): the
+ * outer chevrons point at each other, reading as context collapsing inward.
+ * Drawn at the same 12px / 1.8 stroke as the other row glyphs.
+ */
+function compactionIcon(): React.ReactElement {
+  return React.createElement(
+    'svg',
+    { viewBox: '0 0 24 24', width: 12, height: 12, fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true },
+    React.createElement('path', { d: 'm7 20 5-5 5 5' }),
+    React.createElement('path', { d: 'm7 4 5 5 5-5' }),
+  )
+}
+
 /** One-line character budget of the collapsed assistant-message row. */
 const OUTPUT_PREVIEW_CHARS = 32
+
+/**
+ * Flatten a Markdown snippet onto one line with the noisiest markers removed
+ * (fenced code, heading hashes, list bullets/numbers, emphasis, link targets).
+ * Rows never show raw `##` / `-` syntax; the rendered Markdown lives in the
+ * expanded body.
+ */
+function flattenInline(text: string): string {
+  return text
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/(^|\s)(?:#{1,6}|[>*+-])\s+/g, '$1')
+    .replace(/(^|\s)\d+[.)]\s+/g, '$1')
+    .replace(/\*\*|__|~~|`/g, '')
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
+    .trim()
+}
 
 /**
  * One-line preview of an assistant message: flattened to a single line with the
@@ -116,15 +147,7 @@ const OUTPUT_PREVIEW_CHARS = 32
  * row can show "first N chars + how many are left" like a tool step.
  */
 function outputPreviewText(text: string): string {
-  const flat = text
-    .replace(/```[\s\S]*?```/g, ' ')
-    .replace(/\s+/g, ' ')
-    .replace(/(^|\s)[#>*+-]\s+/g, '$1')
-    .replace(/(^|\s)\d+[.)]\s+/g, '$1')
-    .replace(/\*\*|__|~~|`/g, '')
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, '$1')
-    .trim()
-  return flat.slice(0, OUTPUT_PREVIEW_CHARS).trimEnd()
+  return flattenInline(text).slice(0, OUTPUT_PREVIEW_CHARS).trimEnd()
 }
 
 /** `12345` → `12,345` (stable across environments; no Intl grouping). */
@@ -989,18 +1012,24 @@ const TurnRow = React.memo(function TurnRow(props: TurnRowProps): React.ReactEle
         </div>
       )
     }
+    // v0.12.14: the fold checkpoint is a normal row on the shared 32px grid —
+    // same rail / icon chip / role column / one-line preview as the input,
+    // output and context rows. The summary is Markdown, so the preview is
+    // flattened (`##` / `-` markers stripped) instead of leaking raw syntax
+    // into the list; the tooltip keeps the full folded preview.
     return (
       <button
         type="button"
         key={key}
-        className="ttl-item ttl-item-compaction"
+        className="ttl-msgRow ttl-item-compaction"
         data-testid="ttl-item-compaction"
         title={clipTitle(item.preview)}
         onClick={() => { onJump(targetFor(item), turn) }}
       >
-        <span className="ttl-itemDot ttl-dot-neutral" aria-hidden="true" />
-        <span className="ttl-itemLabel">{t(lang, 'compactionTag') as string}</span>
-        <span className="ttl-itemText ttl-itemText2 ttl-itemTextMuted">{item.preview}</span>
+        <span className="ttl-stepRail" aria-hidden="true" />
+        <span className="ttl-stepIcon ttl-foldIcon" aria-hidden="true">{compactionIcon()}</span>
+        <span className="ttl-foldRole" data-testid="ttl-compaction-role">{t(lang, 'compactionTag') as string}</span>
+        <span className="ttl-msgPreview" data-testid="ttl-compaction-preview">{flattenInline(item.preview)}</span>
       </button>
     )
   }

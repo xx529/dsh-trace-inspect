@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.12.14] - 2026-11-26
+
+### Fixed
+
+- **压缩检查点行统一到 32px 行栅格**：此前压缩行用旧 `.ttl-item` 布局（6px 灰点 + 34px 标签 + 原始摘要 Markdown 夹到两行），夹在 context / bash 行之间会撑高一行、打断列表节奏，`## Primary Request…` 这类原始标记也直接漏在界面上。现在复用输入/输出/context 行的 `.ttl-msgRow`：rail 竖线 + 12px 折叠图标 chip（青色，与 context 同族）+ 「压缩 / Fold」角色列 + 单行省略预览；预览经 `flattenInline` 去掉标题井号、列表符号、强调与链接目标，完整折叠预览仍在 `title` 里。
+- **抽出 `flattenInline`**：输出行预览 `outputPreviewText` 复用同一套扁平化逻辑，顺带修掉 `## 标题` 只去掉一个 `#`、列表前多级井号残留的问题。
+- 删除只服务旧压缩行的 `.ttl-item` / `.ttl-itemLabel` / `.ttl-itemText*` / `.ttl-itemDot` 样式及两处 gutter 覆盖规则；`ttl-item-compaction` testid 与类名保留。
+
+### Verification
+
+- `trail-tab.spec.tsx` 新增用例：压缩行 class 含 `ttl-msgRow`、带 rail / 图标 chip / `ttl-foldIcon`、角色列为 `Fold`、预览为 `Primary Request and Intent fold the native shell ball unify the rows`（无 `##` / `-`）、`title` 保留原文。
+- 全量 **663 例 / 25 文件**通过；`pnpm typecheck` 0；`pnpm build` + bundle contract check 通过。
+- 真机渲染（`.verify/fold-row-harness`：真实 `TrailTab` + 真实样式表，460px 宽，context / bash / 压缩 / context / context 五行）：五行高度均 **32px**、预览左缘均 **187px**，压缩行图标为青色折叠 glyph；截图 `.verify/fold-row.png`。
+
 ## [0.12.13] - 2026-11-23
 
 ### Fixed

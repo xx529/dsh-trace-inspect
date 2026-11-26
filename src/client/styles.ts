@@ -1470,45 +1470,25 @@ export const trailCss = `
 }
 .ttl-parallelBody { position: relative; }
 
-/* ── input / output items ───────────────────────────────── */
-.ttl-item {
-  box-sizing: border-box;
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  width: 100%;
-  padding: 6px 14px 6px 30px;
-  border: none;
-  background: transparent;
-  color: var(--dsw-alias-label-primary, #f3f4f6);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-.ttl-item:hover { background: rgba(255, 255, 255, 0.03); }
-.ttl-itemDot { flex: none; width: 6px; height: 6px; margin-top: 6px; border-radius: 50%; }
-.ttl-itemLabel {
+/* ── compaction (fold) checkpoint ───────────────────────── */
+/* v0.12.14: the fold used to render on the old 2-line .ttl-item layout —
+   6px dot, 34px label, raw summary Markdown clamped to two lines — which broke
+   the one-line rhythm of the tool / input / output / context rows around it.
+   It now reuses the 32px .ttl-msgRow grid (rail + icon chip + role column +
+   single-line preview); only its ink and mono role column are its own. */
+.ttl-foldIcon { color: #63c9d1; }
+.ttl-foldRole {
   flex: none;
-  width: 26px;
-  color: var(--dsw-alias-label-tertiary, #9ba1a7);
-  font-size: 10.5px;
-  line-height: 18px;
-}
-.ttl-itemText {
-  flex: 1;
-  min-width: 0;
-  color: var(--dsw-alias-label-secondary, #cfd3d6);
-  font-size: 12px;
-  line-height: 18px;
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
+  /* Same role column as the message rows, so the fold preview starts exactly
+     where every other row's text starts. */
+  width: var(--ttl-step-name-w, 52px);
   overflow: hidden;
-  word-break: break-word;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-tertiary, #9ba1a7);
+  font-family: var(--ds-font-family-code, "SF Mono", "JetBrains Mono", Menlo, monospace);
+  font-size: 10.5px;
 }
-.ttl-itemText2 { -webkit-line-clamp: 2; }
-.ttl-itemTextMuted { color: var(--dsw-alias-label-tertiary, #9ba1a7); }
-.ttl-itemOutput .ttl-itemText { color: var(--dsw-alias-label-secondary, #cfd3d6); }
 .ttl-outputWrap { position: relative; }
 .ttl-outputBody {
   padding: 0 14px 8px 64px;
@@ -2098,9 +2078,8 @@ export const trailCss = `
 .ttl-turn:hover .ttl-locateBtn,
 .ttl-turn:focus-within .ttl-locateBtn { opacity: 1; pointer-events: auto; }
 
-/* 4) input/output rows use the same gutter as tool rows */
-.ttl-item { padding-left: 15px; }
-.ttl-itemLabel { width: 34px; }
+/* 4) the fold checkpoint (v0.12.14) shares .ttl-msgRow, so no extra gutter
+   override is needed here */
 
 /* 5) detail section = block container; its head is the flex row */
 .ttl-section { display: block; }
@@ -2214,7 +2193,6 @@ export const trailCss = `
 /* v0.10.8: an expanded turn's body nests under its header (tree indent). */
 .ttl-turn[data-collapsed="false"] .ttl-turnBody { padding-left: 14px; }
 .ttl-turn .ttl-stepJump { right: 8px; }
-.ttl-turn .ttl-item { padding-right: 20px; }
 .ttl-turn .ttl-parallel::before { left: 10px; }
 .ttl-turn .ttl-turnBody .ttl-showEarlier { width: calc(100% - 36px); margin-left: 18px; margin-right: 18px; }
 
