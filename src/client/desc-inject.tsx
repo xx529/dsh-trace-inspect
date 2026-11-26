@@ -106,8 +106,8 @@ export function DescriptionSwitch(props: DescriptionSwitchInjected): React.React
         ? '对话已经开始了，工具审计无法再修改（当前状态保持到本对话结束）'
         : 'This conversation has started — the tool audit choice is locked')
     : (lang === 'zh'
-        ? '开启后，MCP 等注入类工具会多一个 description 参数，记录这次调用做什么（仅用于轮次轨迹审计，本对话内不可再修改）'
-        : 'Adds a description argument to injected tools so each call records what it does (trace audit only; sealed once the first turn starts)')
+        ? '开启后，MCP / commander 等注入类工具会多一个 description 参数，记录这次调用做什么（仅用于轮次轨迹审计，本对话内不可再修改）'
+        : 'Adds a description argument to injected tools (MCP, commander, and configured families) so each call records what it does (trace audit only; sealed once the first turn starts)')
 
   /** Re-read the Host's truth without ever hiding the control on failure. */
   const reread = (): void => {

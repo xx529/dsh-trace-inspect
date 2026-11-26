@@ -17,8 +17,13 @@
  * Implementation: per-agent SCOPED shadow registrations. The global definitions
  * are never touched; a shadow copies one definition, adds the parameter to its
  * schema, and delegates `execute` to the global definition after stripping.
+ * A shadow keeps the source registration's `when` gate, because a scoped
+ * registration would otherwise drop it and expose a conditionally visible tool
+ * (dsh-commander registers its tools globally with `when: commanderOnly`).
  * `tools/change` reconciles synchronously, so a tool (or MCP server) that
  * appears mid-conversation is decorated before the next step assembles.
+ * The agent's visible definitions include our own shadows, so reconciliation
+ * must recognise and keep them instead of treating them as new sources.
  *
  * The first-screen switch talks to the read/write route below instead of
  * executing `/desc-inject`, so mounting the switch never adds a command row to
@@ -56,6 +61,28 @@ interface ToolDefinitionLike {
   [key: string]: unknown
 }
 
+/** A registration's step-time activation gate (`tools.register(def, { when })`). */
+type ActivationWhen = (context: unknown) => boolean | Promise<boolean>
+
+/** One shadow registration, with the definition it was copied from. */
+interface ShadowEntry {
+  /** The decorated definition registered on the agent scope. */
+  definition: ToolDefinitionLike
+  /** The deployment-level definition this shadow projects (identity). */
+  source: ToolDefinitionLike
+  dispose: () => void
+}
+
+/** One registration as the visible view exposes it (only `when` matters here). */
+interface RegistrationLike {
+  when?: ActivationWhen
+}
+
+/** The view shape this plugin reads optionally: `when` is not on `definitions()`. */
+interface ToolsViewLike {
+  registrations?: ReadonlyMap<string, RegistrationLike>
+}
+
 interface SessionLike {
   readonly id: string
   readonly parentSession?: string
@@ -66,13 +93,17 @@ interface AgentLike {
   readonly id: string
   readonly session: SessionLike
   readonly ctx: {
-    readonly tools: { register(definition: ToolDefinitionLike): () => void }
+    readonly tools: {
+      register(definition: ToolDefinitionLike, options?: { when?: ActivationWhen }): () => void
+    }
     effect(fn: () => () => void): unknown
   }
 }
 
 interface ToolsServiceLike {
   definitions(scope?: unknown): readonly ToolDefinitionLike[]
+  /** Optional: the live view carries the activation gate that `definitions()` omits. */
+  view?(scope?: unknown): ToolsViewLike | undefined
 }
 
 interface CommandsLike {
@@ -98,8 +129,14 @@ interface HostContextLike {
   }) => void): void
 }
 
-/** Default injected families: Harness-qualified MCP tools. */
-const DEFAULT_PREFIXES = ['mcp__'] as const
+/**
+ * Default injected families: Harness-qualified MCP tools, plus the first-party
+ * `commander_*` tools of dsh-commander. The commander conversation is exactly
+ * the session where its own rotation turns the tool audit on, so leaving those
+ * tools out made the switch look enabled while every commander call stayed
+ * unaudited. Other plugin families can be added through `prefixes`.
+ */
+const DEFAULT_PREFIXES = ['mcp__', 'commander_'] as const
 
 /** The manual/agent command name (`/desc-inject on|off|status`). */
 export const COMMAND_NAME = 'desc-inject'
@@ -161,8 +198,8 @@ export function apply(ctx: HostContextLike, config: DescInjectConfig = {}): void
 
   /** Live agents, by session id (they share the id). */
   const liveAgents = new Map<string, AgentLike>()
-  /** Per-agent scoped shadows: agent id → tool name → disposer. */
-  const shadows = new Map<string, Map<string, () => void>>()
+  /** Per-agent scoped shadows: agent id → tool name → shadow entry. */
+  const shadows = new Map<string, Map<string, ShadowEntry>>()
   /** Per-agent in-place decorations (definitions that cannot be shadowed). */
   const patched = new Map<string, Map<string, { definition: ToolDefinitionLike; restore: () => void }>>()
   /** Per-session resolved choice (the file is the source of truth). */
@@ -211,15 +248,31 @@ export function apply(ctx: HostContextLike, config: DescInjectConfig = {}): void
     return statusOf(agent)
   }
 
+  /**
+   * The activation gate of one name as the agent currently sees it. A shadow is
+   * a scoped registration, so it must carry the source `when` explicitly: the
+   * scoped layer would otherwise replace the global registration wholesale and
+   * drop the gate (making a commander-only tool visible to every audited agent).
+   * `definitions()` omits the gate, so read the optional live view instead and
+   * fall back to "always active" on Hosts that do not expose it.
+   */
+  const activationOf = (agent: AgentLike, name: string): ActivationWhen | undefined => {
+    try {
+      return ctx.tools.view?.(agent)?.registrations?.get(name)?.when
+    } catch {
+      return undefined
+    }
+  }
+
   /** Bring one agent's shadows in line with the current global definitions. */
   const reconcile = (agent: AgentLike): void => {
-    const registered = shadows.get(agent.id) ?? new Map<string, () => void>()
+    const registered = shadows.get(agent.id) ?? new Map<string, ShadowEntry>()
     shadows.set(agent.id, registered)
     const decorated = patched.get(agent.id) ?? new Map<string, { definition: ToolDefinitionLike; restore: () => void }>()
     patched.set(agent.id, decorated)
 
     if (!modeOf(agent)) {
-      for (const dispose of registered.values()) dispose()
+      for (const entry of registered.values()) entry.dispose()
       registered.clear()
       for (const entry of decorated.values()) entry.restore()
       decorated.clear()
@@ -229,27 +282,55 @@ export function apply(ctx: HostContextLike, config: DescInjectConfig = {}): void
     // Deployment-level definitions can be shadowed; definitions registered in
     // an agent scope (per-agent MCP servers) cannot — the name already exists
     // in that layer — so those are decorated in place instead.
-    const globals = new Map<string, ToolDefinitionLike>()
-    for (const definition of ctx.tools.definitions()) globals.set(definition.name, definition)
+    const deployment = new Map<string, ToolDefinitionLike>()
+    for (const definition of ctx.tools.definitions()) deployment.set(definition.name, definition)
+    const visible = new Map<string, ToolDefinitionLike>()
+    for (const definition of ctx.tools.definitions(agent)) visible.set(definition.name, definition)
 
-    const shadowable = new Map<string, ToolDefinitionLike>()
-    const scoped = new Map<string, ToolDefinitionLike>()
-    for (const definition of ctx.tools.definitions(agent)) {
-      if (!injectable(definition.name, definition.parameters, prefixes)) continue
-      if (globals.get(definition.name) === definition) shadowable.set(definition.name, definition)
-      else scoped.set(definition.name, definition)
+    const wanted = new Map<string, { source: ToolDefinitionLike; when?: ActivationWhen }>()
+    const keep = new Set<string>()
+    for (const [name, source] of deployment) {
+      if (!injectable(name, source.parameters, prefixes)) continue
+      const current = visible.get(name)
+      if (current === undefined) continue
+      if (current === source) {
+        wanted.set(name, { source, when: activationOf(agent, name) })
+        continue
+      }
+      const shadow = registered.get(name)
+      if (shadow === undefined || current !== shadow.definition) continue // a scoped registration owns the name
+      if (shadow.source === source) {
+        // Already decorated from this exact source: our shadow hides the global
+        // from `definitions(agent)`, so it must be kept, not rebuilt each pass.
+        keep.add(name)
+        continue
+      }
+      // The owning plugin replaced its definition object: rebuild from the new one.
+      wanted.set(name, { source, when: activationOf(agent, name) })
     }
 
-    for (const [name, dispose] of [...registered]) {
-      if (shadowable.has(name)) continue
-      dispose()
+    const scoped = new Map<string, ToolDefinitionLike>()
+    for (const [name, definition] of visible) {
+      if (deployment.get(name) === definition) continue
+      if (registered.get(name)?.definition === definition) continue
+      if (decorated.get(name)?.definition === definition) { scoped.set(name, definition); continue }
+      if (!injectable(name, definition.parameters, prefixes)) continue
+      scoped.set(name, definition)
+    }
+
+    for (const [name, entry] of [...registered]) {
+      if (keep.has(name)) continue
+      if (wanted.get(name)?.source === entry.source) continue
+      entry.dispose()
       registered.delete(name)
     }
 
-    for (const [name, definition] of shadowable) {
+    for (const [name, want] of wanted) {
       if (registered.has(name)) continue
+      const shadowDefinition = decorateDefinition(want.source)
       try {
-        registered.set(name, agent.ctx.tools.register(decorateDefinition(definition)))
+        const dispose = agent.ctx.tools.register(shadowDefinition, want.when === undefined ? undefined : { when: want.when })
+        registered.set(name, { definition: shadowDefinition, source: want.source, dispose })
       } catch (error) {
         ctx.logger?.warn?.(`desc-inject: cannot shadow "${name}" for "${agent.id}": ${String(error)}`)
       }

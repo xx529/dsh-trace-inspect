@@ -1,5 +1,18 @@
 # Changelog
 
+## [0.12.16] - 2026-11-26
+
+### Fixed
+
+- **工具审计对 dsh-commander 工具完全不生效**：`desc-inject` 的默认注入族只有 `mcp__*`，而 commander 的 9 个工具叫 `commander_task_create` 等，连 `injectable()` 都进不去。指挥官会话正是 dsh-commander 换代时自动打开工具审计的那个会话（`POST /trace-inspect/api/tool-audit`），于是开关显示「已开启」，但所有 commander 调用都没有 `description`，轨迹也读不到调用目的。默认族现为 `mcp__*` + `commander_*`；其他插件族可用 `trace-inspect-desc` 的 `prefixes` 追加。已有同名 `description` 参数的工具（如 `bash`）依旧不改写。
+- **`tools/change` 会把已注入的装饰整体摘掉（每两次变化丢一次）**：`definitions(agent)` 会把本插件注册的 agent 级影子一并返回，旧 `reconcile` 看到影子 schema 已带 `description` 就判定「不可注入」，下一轮把它 dispose 掉；再下一次又当全局定义重新注入。MCP 工具同样受影响，只是通常只在会话开头连接一次、没暴露出来。现在按「影子对象身份 + 源定义对象身份」识别自己的影子并保留，只有源定义被插件替换时才重建。
+- **影子丢掉原注册的 `when` 可见性门**：`definitions()` 不暴露 `when`，scoped 影子替换全局注册后 commander 的 `when: commanderOnly` 消失——若只加前缀，任何开了审计的会话都会在工具列表里看到 commander 工具（执行虽仍被 `ensureCommanderScope` 拒绝，但污染 schema）。现在从 `tools.view(agent).registrations` 读取并原样带给影子；取不到 `view` 的宿主退回旧行为（无门）。
+
+### Verification
+
+- 真实注册表探针（`.verify/commander-audit/audit-probe.mjs`：App 内置 DSH 0.2.2-rc.3 的 `ToolsService` + `defineTool` + `dsh-commander` 真实 `createCommanderTools`/store）：修复前 6 项失败（B1/B5b/B6/B6b/C1/C2），修复后 **18/18 通过**——9 个 `commander_*` 全部拿到必填 `description`、指挥官会话可正常调用 `commander_task_create` 且任务落库、`description` 在工具本体前被剥离（body 只收到 `{title,goal}`）、两次 `tools/change` 后装饰仍在、非指挥官会话的 admitted 工具集不含 commander 工具。
+- `tests/desc-inject-plugin.spec.ts`：harness 改为与真实服务一致（agent 影子会出现在 `definitions(agent)` 里、`view()` 暴露 `when`）；新增 4 例（默认覆盖 `commander_`、重复 `tools/change` 保留影子、影子继承 `when`、源定义替换后重建）。全量 **667 例 / 25 文件**通过；`pnpm typecheck` 0；`pnpm build` 通过。
+
 ## [0.12.15] - 2026-11-26
 
 ### Changed

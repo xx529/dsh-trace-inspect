@@ -12,19 +12,29 @@ import { apply } from '../src/desc-inject/index'
 import { MARKER, PARAM_NAME } from '../src/desc-inject/schema'
 import { readChoice } from '../src/desc-inject/state'
 
+type WhenFn = (context: unknown) => boolean
+
 interface FakeDefinition {
   name: string
   description: string
   parameters: Record<string, unknown>
   execute(args: unknown): Promise<unknown>
   received?: unknown
+  /** Registration-time activation gate; `definitions()` does not expose it. */
+  when?: WhenFn
 }
 
-function definition(name: string): FakeDefinition {
+/** One scoped registration made by the plugin, with its options. */
+interface FakeShadow {
+  definition: FakeDefinition
+  options?: { when?: WhenFn }
+}
+
+function definition(name: string, parameters?: Record<string, unknown>): FakeDefinition {
   const value: FakeDefinition = {
     name,
     description: `${name} description`,
-    parameters: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
+    parameters: parameters ?? { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
     execute: async (args: unknown) => {
       value.received = args
       return args
@@ -37,17 +47,22 @@ interface FakeAgent {
   id: string
   session: { id: string; parentSession?: string; snapshotEvents(): readonly { type: string }[] }
   ctx: {
-    tools: { register(value: FakeDefinition): () => void }
+    tools: { register(value: FakeDefinition, options?: { when?: WhenFn }): () => void }
     effect(fn: () => () => void): () => void
   }
-  shadows: FakeDefinition[]
+  /** Live scoped registrations, in the same layer the real service keeps them. */
+  shadowEntries: FakeShadow[]
+  readonly shadows: FakeDefinition[]
 }
 
 function agent(id: string, options: { parent?: string; events?: string[] } = {}): FakeAgent {
-  const shadows: FakeDefinition[] = []
+  const shadowEntries: FakeShadow[] = []
   return {
     id,
-    shadows,
+    shadowEntries,
+    get shadows() {
+      return shadowEntries.map(entry => entry.definition)
+    },
     session: {
       id,
       ...options.parent === undefined ? {} : { parentSession: options.parent },
@@ -55,11 +70,12 @@ function agent(id: string, options: { parent?: string; events?: string[] } = {})
     },
     ctx: {
       tools: {
-        register(value: FakeDefinition) {
-          shadows.push(value)
+        register(value: FakeDefinition, registerOptions?: { when?: WhenFn }) {
+          const entry: FakeShadow = { definition: value, ...registerOptions === undefined ? {} : { options: registerOptions } }
+          shadowEntries.push(entry)
           return () => {
-            const index = shadows.indexOf(value)
-            if (index >= 0) shadows.splice(index, 1)
+            const index = shadowEntries.indexOf(entry)
+            if (index >= 0) shadowEntries.splice(index, 1)
           }
         },
       },
@@ -86,11 +102,28 @@ function harness(config: { enabledByDefault?: boolean; prefixes?: string[] } = {
   let command: { handler: (input: { agent: FakeAgent; rawInput: string }) => { kind: string; text: string } } | undefined
   let route: { path: string; handler: (req: never, res: never) => Promise<void> } | undefined
 
+  /** Mirror the real service: nearer layers (scoped, then agent shadows) win. */
+  const visibleFor = (scope: FakeAgent): FakeDefinition[] => {
+    const visible = new Map<string, FakeDefinition>()
+    for (const value of definitions) visible.set(value.name, value)
+    for (const value of scopedTools.get(scope.id) ?? []) visible.set(value.name, value)
+    for (const entry of scope.shadowEntries) visible.set(entry.definition.name, entry.definition)
+    return [...visible.values()]
+  }
+
   const ctx = {
     tools: {
-      definitions: (scope?: FakeAgent) => {
-        if (scope === undefined) return definitions
-        return [...definitions, ...(scopedTools.get(scope.id) ?? [])]
+      definitions: (scope?: FakeAgent) => (scope === undefined ? definitions : visibleFor(scope)),
+      view: (scope?: FakeAgent) => {
+        const registrations = new Map<string, { definition: FakeDefinition; when?: WhenFn }>()
+        for (const value of definitions) registrations.set(value.name, { definition: value, when: value.when })
+        if (scope !== undefined) {
+          for (const value of scopedTools.get(scope.id) ?? []) registrations.set(value.name, { definition: value })
+          for (const entry of scope.shadowEntries) {
+            registrations.set(entry.definition.name, { definition: entry.definition, when: entry.options?.when })
+          }
+        }
+        return { registrations }
       },
     },
     agents: { get: (id: string) => agents.get(id) },
@@ -379,5 +412,61 @@ describe('desc-inject plugin — agent-scoped tools (per-agent MCP servers)', ()
     plugin.run(a, 'on')
     expect(scoped.parameters.properties).toHaveProperty(PARAM_NAME)
     expect(a.shadows).toHaveLength(0)
+  })
+})
+
+describe('desc-inject plugin — default families and shadow lifecycle', () => {
+  it('injects commander_* tools with the default prefixes', () => {
+    const plugin = harness()
+    const commander = definition('commander_task_create')
+    plugin.changeTools([commander])
+    const session = agent('session-commander-default')
+    plugin.create(session)
+
+    expect(plugin.run(session, 'on')).toMatchObject({ kind: 'success' })
+    expect(session.shadows.map(value => value.name)).toEqual(['commander_task_create'])
+    expect(session.shadows[0]?.parameters.properties).toHaveProperty(PARAM_NAME)
+    expect(session.shadows[0]?.parameters.required).toContain(PARAM_NAME)
+  })
+
+  it('keeps existing shadows when another tool appears (repeated tools/change)', () => {
+    const plugin = harness({ enabledByDefault: true })
+    const probe = definition('mcp__probe__probe')
+    const late = definition('mcp__late__tool')
+    plugin.changeTools([probe])
+    const session = agent('session-keep')
+    plugin.create(session)
+    expect(session.shadows.map(value => value.name)).toEqual(['mcp__probe__probe'])
+
+    // The agent now sees its own shadow through definitions(agent); the second
+    // pass must keep it instead of treating the decorated schema as a new source.
+    plugin.changeTools([probe, late])
+    expect(session.shadows.map(value => value.name)).toEqual(['mcp__probe__probe', 'mcp__late__tool'])
+    plugin.changeTools([probe, late])
+    expect(session.shadows.map(value => value.name)).toEqual(['mcp__probe__probe', 'mcp__late__tool'])
+    expect(session.shadows[0]?.parameters.properties).toHaveProperty(PARAM_NAME)
+  })
+
+  it('carries the source registration gate onto the shadow', () => {
+    const plugin = harness({ enabledByDefault: true })
+    const commander = definition('commander_task_create')
+    const gate: WhenFn = () => true
+    commander.when = gate
+    plugin.changeTools([commander])
+    const session = agent('session-when')
+    plugin.create(session)
+
+    expect(session.shadowEntries[0]?.options?.when).toBe(gate)
+  })
+
+  it('rebuilds the shadow when the owning plugin replaces its definition', () => {
+    const plugin = harness({ enabledByDefault: true })
+    plugin.changeTools([definition('mcp__probe__probe')])
+    const session = agent('session-replace')
+    plugin.create(session)
+
+    plugin.changeTools([definition('mcp__probe__probe')])
+    expect(session.shadows).toHaveLength(1)
+    expect(session.shadows[0]?.parameters.properties).toHaveProperty(PARAM_NAME)
   })
 })

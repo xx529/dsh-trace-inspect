@@ -185,13 +185,14 @@
 
 输入框底栏有一个常驻的「工具审计」图标按钮（卷轴图标，灰色=关闭、品牌色高亮=开启，与旁边的工作区/分支控件同高），按对话生效，默认关闭；首个 `turn/start` 之后按钮仍在，但处于锁定态（保持当时的开关状态，悬停提示「对话已经开始了，工具审计无法再修改」）：
 
-- 开启后，注入类工具（默认 `mcp__*`）的模型可见 schema 会多一个必填 `description` 参数；模型调用时用它写一句「这次调用做什么」（15–30 词，英文说明与 bash 的 description 参数一致），作为审计信息在轮次轨迹行直接显示。
+- 开启后，注入类工具（默认 `mcp__*` 与 dsh-commander 的 `commander_*`）的模型可见 schema 会多一个必填 `description` 参数；模型调用时用它写一句「这次调用做什么」（15–30 词，英文说明与 bash 的 description 参数一致），作为审计信息在轮次轨迹行直接显示。
+- 其他插件族可在 bundle 补丁的 `trace-inspect-desc` 配置里用 `prefixes: ['mcp__', 'commander_', 'your_plugin_']` 追加；已有同名 `description` 参数的工具（如 `bash`）不会被改写。
 - 该参数在工具本体执行前被剥离，MCP 服务端不会收到；会话日志（`tool/call.arguments`）保留原始调用，所以轨迹能显示、工具不受影响。
 - **开始对话后不可修改**（首个 `turn/start` 即封存；底栏那枚图标会保持封存时的状态并锁定，不会消失）。选择按会话持久化在 `$DSH_HOME/dsh-trace-inspect/tool-description/<sessionId>.json`，重启后一致。
 - 子 agent 继承父会话的选择；从未选择过的会话使用 bundle 补丁里的 `enabledByDefault`（默认 `false`，没有全局开关）。
-- 中途新增的工具 / MCP 会在 `tools/change` 时同步对账并自动注入。
+- 中途新增的工具 / MCP 会在 `tools/change` 时同步对账并自动注入；已经在注入的工具不会因后续工具变化而掉装饰。
 
-命令：`/desc-inject on|off|status`。实现是 `dsh-trace-inspect/desc-inject` Host 子插件（bundle 补丁行 `trace-inspect-desc`），用按 agent 的 scoped 影子定义，不改写全局工具定义、不引入运行时依赖。
+命令：`/desc-inject on|off|status`。实现是 `dsh-trace-inspect/desc-inject` Host 子插件（bundle 补丁行 `trace-inspect-desc`），用按 agent 的 scoped 影子定义，不改写全局工具定义、不引入运行时依赖；影子会带上原注册的 `when` 可见性门（例如 commander 只在指挥官会话可见），不会让条件工具泄漏到其他会话。
 
 ## 安装
 
