@@ -185,8 +185,10 @@
 
 输入框底栏有一个常驻的「工具审计」图标按钮（卷轴图标，灰色=关闭、品牌色高亮=开启，与旁边的工作区/分支控件同高），按对话生效，默认关闭；首个 `turn/start` 之后按钮仍在，但处于锁定态（保持当时的开关状态，悬停提示「对话已经开始了，工具审计无法再修改」）：
 
-- 开启后，注入类工具（默认 `mcp__*` 与 dsh-commander 的 `commander_*`）的模型可见 schema 会多一个必填 `description` 参数；模型调用时用它写一句「这次调用做什么」（15–30 词，英文说明与 bash 的 description 参数一致），作为审计信息在轮次轨迹行直接显示。
-- 其他插件族可在 bundle 补丁的 `trace-inspect-desc` 配置里用 `prefixes: ['mcp__', 'commander_', 'your_plugin_']` 追加；已有同名 `description` 参数的工具（如 `bash`）不会被改写。
+- 开启后，**所有插件注册的工具**（MCP 服务器、dsh-commander、任何已安装插件，不论工具名是什么）的模型可见 schema 会多一个必填 `description` 参数；模型调用时用它写一句「这次调用做什么」（15–30 词，英文说明与 bash 的 description 参数一致），作为审计信息在轮次轨迹行直接显示。
+- **宿主与 Agent preset 的 DSH 原生工具永不注入**。判定依据是注册来源而不是工具名前缀：`tools.register()` 同步触发 `tools/change` 时捕获注册栈与 Cordis `internal/get` 的调用方栈，命中 `app.asar` 或 `node_modules/@deepseek-ai/` 的注册视为宿主/preset 原生；`dsh-mcp-*` 桥接包与 profile 里的插件包视为插件；`tools.layers` 再区分部署层、preset 祖先层与 agent 自身层。
+- 现有 `description` 参数的工具（如 `bash`）不会被改写；全部源码见 `src/desc-inject/provenance.ts` 与 `src/desc-inject/policy.ts`。
+- 需要显式干预时，bundle 补丁的 `trace-inspect-desc` 支持：`prefixes`（强制纳入，可覆盖原生判定）、`excludePrefixes`（强制排除，优先于 `prefixes`）、`unknownOrigin`（拿不到来源时按 `native`（默认，宁可漏注入也不碰宿主工具）或 `plugin` 处理）。
 - 该参数在工具本体执行前被剥离，MCP 服务端不会收到；会话日志（`tool/call.arguments`）保留原始调用，所以轨迹能显示、工具不受影响。
 - **开始对话后不可修改**（首个 `turn/start` 即封存；底栏那枚图标会保持封存时的状态并锁定，不会消失）。选择按会话持久化在 `$DSH_HOME/dsh-trace-inspect/tool-description/<sessionId>.json`，重启后一致。
 - 子 agent 继承父会话的选择；从未选择过的会话使用 bundle 补丁里的 `enabledByDefault`（默认 `false`，没有全局开关）。

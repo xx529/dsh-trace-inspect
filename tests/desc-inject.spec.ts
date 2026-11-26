@@ -7,6 +7,7 @@ import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { shouldInject } from '../src/desc-inject/policy'
 import {
   MARKER, PARAM_NAME, describeSchemas, hasInjectedParameter, injectable,
   projectSchema, stripInjected, withDescriptionParameter,
@@ -14,8 +15,6 @@ import {
 import {
   PLUGIN_DIR, STATE_SUBDIR, readChoice, resolveChoice, stateDirectory, stateFile, writeChoice,
 } from '../src/desc-inject/state'
-
-const PREFIXES = ['mcp__']
 
 const mcpTool = {
   name: 'mcp__probe__probe',
@@ -28,8 +27,9 @@ const mcpTool = {
 }
 
 describe('desc-inject schema — injection eligibility', () => {
-  it('injects into an MCP tool without a description parameter', () => {
-    expect(injectable(mcpTool.name, mcpTool.parameters, PREFIXES)).toBe(true)
+  it('eligibility is schema-only: an extendable object root without description', () => {
+    expect(injectable(mcpTool.parameters)).toBe(true)
+    expect(injectable({ type: 'object', properties: { text: { type: 'string' } } })).toBe(true)
   })
 
   it('never injects into a tool that already declares description', () => {
@@ -38,17 +38,13 @@ describe('desc-inject schema — injection eligibility', () => {
       properties: { description: { type: 'string' }, command: { type: 'string' } },
       required: ['description', 'command'],
     }
-    expect(injectable('bash', bash, PREFIXES)).toBe(false)
-  })
-
-  it('leaves non-targeted families alone', () => {
-    expect(injectable('read', mcpTool.parameters, PREFIXES)).toBe(false)
+    expect(injectable(bash)).toBe(false)
   })
 
   it('needs an object schema with a property map', () => {
-    expect(injectable('mcp__x__y', { type: 'array' }, PREFIXES)).toBe(false)
-    expect(injectable('mcp__x__y', { type: 'object' }, PREFIXES)).toBe(false)
-    expect(injectable('mcp__x__y', undefined, PREFIXES)).toBe(false)
+    expect(injectable({ type: 'array' })).toBe(false)
+    expect(injectable({ type: 'object' })).toBe(false)
+    expect(injectable(undefined)).toBe(false)
   })
 })
 
@@ -77,18 +73,62 @@ describe('desc-inject schema — projection and stripping', () => {
   })
 
   it('projects untouched schemas when disabled', () => {
-    const schemas = describeSchemas([mcpTool], false, PREFIXES)
+    const schemas = describeSchemas([mcpTool], false)
     expect(schemas).toHaveLength(1)
     expect(schemas[0]?.parameters).toBe(mcpTool.parameters)
     expect(schemas[0]?.parameters.properties).not.toHaveProperty(PARAM_NAME)
   })
 
-  it('injects only into eligible tools when enabled', () => {
+  it('injects every schema-eligible tool when enabled', () => {
     const other = { name: 'read', description: 'Read a file', parameters: { type: 'object', properties: { file_path: { type: 'string' } } } }
-    const schemas = describeSchemas([mcpTool, other], true, PREFIXES)
+    const bash = { name: 'bash', description: 'Shell', parameters: { type: 'object', properties: { description: { type: 'string' } } } }
+    const schemas = describeSchemas([mcpTool, other, bash], true)
     expect(schemas[0]?.parameters.properties).toHaveProperty(PARAM_NAME)
-    expect(schemas[1]?.parameters).toBe(other.parameters)
+    expect(schemas[1]?.parameters.properties).toHaveProperty(PARAM_NAME)
+    expect(schemas[2]?.parameters).toBe(bash.parameters)
     expect(projectSchema(other).deferLoading).toBeUndefined()
+  })
+})
+
+describe('desc-inject policy — provenance decides, prefixes override', () => {
+  const base = {
+    name: 'acme_widget_create',
+    parameters: { type: 'object', properties: { text: { type: 'string' } } },
+    includePrefixes: [] as string[],
+    excludePrefixes: [] as string[],
+    unknownOrigin: 'native' as const,
+  }
+
+  it('audits a plugin-registered tool in any layer', () => {
+    for (const layer of ['deployment', 'scoped', 'agent'] as const) {
+      expect(shouldInject({ ...base, layer, origin: { kind: 'plugin', source: 'dsh-acme' } })).toBe(true)
+    }
+  })
+
+  it('never audits a host/preset native tool', () => {
+    for (const layer of ['deployment', 'scoped', 'agent'] as const) {
+      expect(shouldInject({ ...base, layer, origin: { kind: 'host', source: '@deepseek-ai/dsh-tool-fs' } })).toBe(false)
+    }
+  })
+
+  it('falls back to native for unknown provenance outside the agent layer', () => {
+    for (const layer of ['deployment', 'scoped'] as const) {
+      expect(shouldInject({ ...base, layer })).toBe(false)
+      expect(shouldInject({ ...base, layer, unknownOrigin: 'plugin' })).toBe(true)
+    }
+    // A per-agent registration is always a plugin (an MCP server mounted on the agent).
+    expect(shouldInject({ ...base, layer: 'agent' })).toBe(true)
+  })
+
+  it('honours explicit include/exclude overrides', () => {
+    expect(shouldInject({ ...base, layer: 'deployment', origin: { kind: 'host' }, includePrefixes: ['acme_'] })).toBe(true)
+    expect(shouldInject({ ...base, layer: 'deployment', origin: { kind: 'plugin' }, excludePrefixes: ['acme_'] })).toBe(false)
+    expect(shouldInject({ ...base, layer: 'deployment', origin: { kind: 'plugin' }, includePrefixes: ['acme_'], excludePrefixes: ['acme_'] })).toBe(false)
+  })
+
+  it('keeps the schema guard ahead of every override', () => {
+    const withDescription = { type: 'object', properties: { description: { type: 'string' } } }
+    expect(shouldInject({ ...base, layer: 'deployment', parameters: withDescription, includePrefixes: ['acme_'], origin: { kind: 'plugin' } })).toBe(false)
   })
 })
 

@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.12.17] - 2026-11-26
+
+### Changed
+
+- **工具审计的注入范围改由注册来源（provenance）判定，不再使用工具名前缀白名单**：0.12.16 把默认族写成 `mcp__` + `commander_`，下一个插件只要不用这两个前缀（`acme_*`、`univer_*`、`figma_*`……）就仍然漏审计。现在默认审计**所有插件注册的工具**，宿主 / Agent preset 原生工具一律不注入：
+  - `tools.register()` 同步触发 `tools/change`，在监听器顶部抓注册栈；同时监听 Cordis `internal/get`，拿到 `ctx.tools` 访问点的调用方栈（包在 `tools.register` 外层时仍然指向真实调用方）。
+  - 命中 `app.asar` 或 `node_modules/@deepseek-ai/` 的注册 → 宿主/preset 原生；`@deepseek-ai/dsh-mcp-*` 桥接包与 profile 内的插件包 → 插件。两路信号用 `combineOrigins()` 合并：只要任一路判为原生就按原生处理，避免宿主工具被误注入。
+  - `tools.layers` 区分部署层 / preset 祖先层 / agent 自身层：agent 自身层是 per-agent 插件（MCP），始终审计；preset 祖先层按来源判定。
+  - `prefixes` 保留为**强制纳入**（可覆盖原生判定）；新增 `excludePrefixes` **强制排除**（优先于 `prefixes`）；新增 `unknownOrigin`（默认 `native`）。
+- 命令/首屏文案从「注入类工具」改为「插件注册的工具（MCP、commander 等）」，README 同步说明 provenance 模型与失效边界。
+
+### Fixed
+
+- 0.12.16 遗留的「新插件仍漏审计」问题：`acme_widget_*` 这类第三方工具、per-agent 插件工具、`dsh-context` 这类 `tools.register` 拦截器包装下的插件工具都会自动纳入；宿主/preset 工具仍不注入。装饰稳定性（重复 `tools/change` 掉装饰）与 `when` 可见性门保持 0.12.16 的修复。
+
+### Verification
+
+- 真实注册表探针 `.verify/commander-audit/provenance-probe.mjs`（App 内置 DSH 0.2.2-rc.3 的 `ToolsService` + 真实 dsh-commander 工具 + 模拟宿主包、MCP 桥、第三方插件、`register` 拦截器）：修复前 **7 项失败 / 23**，修复后 **23/23 通过**；日志 `provenance-before.log` / `provenance-after.log`。
+- 真实宿主端到端（`dsh` headless + mock provider）：插件只在静态 `inject` 里等 `tools`（`agents` 改为 `ctx.inject(['agents'])` 懒加载），确保先于只依赖 `tools` 的插件装上 `tools/change` 监听；第三方 `diag-acme` 插件（工具名 `acme_widget_create`）的请求 schema 出现 `description`，工具本体只收到 `{"title":"E2E"}`，宿主 `read`/`edit` 等原生工具 schema 不变。日志 `.verify/e2e-order3.log`、请求体 `.verify/mock-requests.jsonl`。
+- 源码级测试：`tests/desc-inject-provenance.spec.ts`（栈解析/包识别/包装帧/桥接/双信号合并 12 例）、`tests/desc-inject.spec.ts`（schema + policy + state 16 例）、`tests/desc-inject-plugin.spec.ts`（harness 增加 layers 与 provenance 模拟，23 例，含 unknown 兜底与 include/exclude）。全量 **688 例 / 26 文件**通过；`pnpm typecheck` 0；`pnpm build` 通过且 `lib/` 同步。
+
 ## [0.12.16] - 2026-11-26
 
 ### Fixed

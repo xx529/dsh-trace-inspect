@@ -57,12 +57,12 @@ export function matchesPrefix(name: string, prefixes: readonly string[]): boolea
 }
 
 /**
- * Whether this tool should receive the injected parameter: a targeted name, an
- * object root this plugin can extend, and no existing `description` property
- * (a real `description` parameter, such as `bash`'s, is never touched).
+ * Whether this tool's schema can receive the injected parameter: an object
+ * root this plugin can extend and no existing `description` property (a real
+ * `description` parameter, such as `bash`'s, is never touched). Name-based
+ * family matching lives in the injection policy, not here.
  */
-export function injectable(name: string, parameters: unknown, prefixes: readonly string[]): boolean {
-  if (!matchesPrefix(name, prefixes)) return false
+export function injectable(parameters: unknown): boolean {
   const root = objectParameters(parameters)
   return root !== undefined && !hasOwn(root.properties, PARAM_NAME)
 }
@@ -127,11 +127,10 @@ export function describeSchemas(
     deferLoading?: true
   }[],
   enabled: boolean,
-  prefixes: readonly string[],
 ): ProjectedSchema[] {
   return tools.map((definition) => {
     const schema = projectSchema(definition)
-    if (!enabled || !injectable(definition.name, definition.parameters, prefixes)) return schema
+    if (!enabled || !injectable(definition.parameters)) return schema
     return { ...schema, parameters: withDescriptionParameter(definition.parameters) }
   })
 }

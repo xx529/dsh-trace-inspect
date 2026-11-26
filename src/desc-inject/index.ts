@@ -9,10 +9,11 @@
  *   - Subagents inherit their parent session's choice.
  *   - A session's choice persists as one JSON file under the plugin's own
  *     folder under DSH home: `$DSH_HOME/dsh-trace-inspect/tool-description/`.
- *   - When enabled, every visible injected tool (MCP by default) gets the
- *     parameter for THAT agent only, and the parameter is stripped again before
- *     the tool body runs, so the session log keeps the model's audit text while
- *     the tool server never receives it.
+ *   - When enabled, every visible PLUGIN-REGISTERED tool gets the parameter for
+ *     THAT agent only, and the parameter is stripped again before the tool body
+ *     runs, so the session log keeps the model's audit text while the tool
+ *     server never receives it. Host / Agent-preset native tools are never
+ *     decorated; registration provenance decides, not tool-name families.
  *
  * Implementation: per-agent SCOPED shadow registrations. The global definitions
  * are never touched; a shadow copies one definition, adds the parameter to its
@@ -31,21 +32,43 @@
  */
 import type { HttpRequestLike, HttpResponseLike } from '../context-types'
 import { BODY_TOO_LARGE, isTrustedApiRequest, readJsonBody, sendJson } from '../host-http'
-import { injectable, stripInjected, withDescriptionParameter } from './schema'
+import { type ToolLayerKind, shouldInject } from './policy'
+import { type ToolOrigin, captureRegistrationStack, classifyRegistrationStack, combineOrigins } from './provenance'
+import { stripInjected, withDescriptionParameter } from './schema'
 import { readChoice, resolveChoice, resolveDshHome, writeChoice } from './state'
 
 /** Cordis plugin name. */
 export const name = 'trace-inspect-desc'
 
-/** Services required to register shadows and walk the subagent chain. */
-export const inject = ['tools', 'agents']
+/**
+ * Services required to register shadows. `agents` is resolved lazily: waiting
+ * for it at activation would let plugins that only need `tools` register tools
+ * before this plugin installs its `tools/change` listener, making their
+ * provenance unobservable.
+ */
+export const inject = ['tools']
 
 /** Config values read from the bundle patch. */
 export interface DescInjectConfig {
   /** Default for a session that never chose. There is no global UI switch. */
   enabledByDefault?: boolean
-  /** Tool-name families receiving the parameter (default: MCP). */
+  /**
+   * Extra tool-name families to audit even when their registration looks Host
+   * native (explicit include override). Empty by default.
+   */
   prefixes?: string[]
+  /**
+   * Tool-name families never audited even when their registration is a plugin
+   * (explicit exclude override; wins over `prefixes`). Empty by default.
+   */
+  excludePrefixes?: string[]
+  /**
+   * How to treat a tool whose registration provenance could not be observed
+   * (registered before this plugin loaded, or a Host without layers). Default
+   * `native`: a Host native tool is never decorated by mistake; set `plugin`
+   * to audit such tools too.
+   */
+  unknownOrigin?: 'native' | 'plugin'
 }
 
 /** First-screen switch endpoint (same-origin, behind the loopback fence). */
@@ -83,6 +106,27 @@ interface ToolsViewLike {
   registrations?: ReadonlyMap<string, RegistrationLike>
 }
 
+/** One registry layer's borrowed registration table (see `tools.layers`). */
+interface ToolLayerLike {
+  readonly tools?: {
+    has?(name: string): boolean
+    entries?(): Iterable<[string, unknown]>
+  }
+}
+
+/**
+ * The live registry layers. The Host does not expose a provenance field, but
+ * the layers do tell which scope a registration lives in: deployment (profile
+ * bundles), an ancestor group (Agent preset) or the agent's own layer. Read
+ * defensively: an older Host may not expose `layers` at all.
+ */
+interface ToolsLayersLike {
+  readonly global?: ToolLayerLike
+  readonly scoped?: ReadonlyMap<unknown, ToolLayerLike>
+  peek?(scope: unknown): ToolLayerLike | undefined
+  chainLayers?(scope: unknown): ToolLayerLike[]
+}
+
 interface SessionLike {
   readonly id: string
   readonly parentSession?: string
@@ -104,6 +148,8 @@ interface ToolsServiceLike {
   definitions(scope?: unknown): readonly ToolDefinitionLike[]
   /** Optional: the live view carries the activation gate that `definitions()` omits. */
   view?(scope?: unknown): ToolsViewLike | undefined
+  /** Optional: layer tables separate native preset tools from plugin tools. */
+  layers?: ToolsLayersLike
 }
 
 interface CommandsLike {
@@ -120,23 +166,25 @@ interface WebServerLike {
 
 interface HostContextLike {
   readonly tools: ToolsServiceLike
-  readonly agents: { get(id: string): AgentLike | undefined }
+  /** Resolved lazily through `ctx.inject(['agents'])`; absent until then. */
+  readonly agents?: { get(id: string): AgentLike | undefined }
   readonly logger?: { warn?(message: string): void }
-  on(event: string, listener: (payload: { agent: AgentLike }) => void): void
+  /** This plugin's own Cordis fiber, used to ignore its own service accesses. */
+  readonly fiber?: { readonly name?: string }
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Cordis events are heterogeneously typed.
+  on(event: string, listener: (...args: any[]) => unknown): void
   inject(names: readonly string[], callback: (ctx: {
+    agents?: { get(id: string): AgentLike | undefined }
     commands?: CommandsLike
     webServer?: WebServerLike
   }) => void): void
 }
 
-/**
- * Default injected families: Harness-qualified MCP tools, plus the first-party
- * `commander_*` tools of dsh-commander. The commander conversation is exactly
- * the session where its own rotation turns the tool audit on, so leaving those
- * tools out made the switch look enabled while every commander call stayed
- * unaudited. Other plugin families can be added through `prefixes`.
- */
-const DEFAULT_PREFIXES = ['mcp__', 'commander_'] as const
+/** The last `ctx.tools` access seen through Cordis's `internal/get` signal. */
+interface ToolsAccess {
+  fiber?: string
+  stack?: string
+}
 
 /** The manual/agent command name (`/desc-inject on|off|status`). */
 export const COMMAND_NAME = 'desc-inject'
@@ -191,9 +239,9 @@ function decorateInPlace(definition: ToolDefinitionLike): { definition: ToolDefi
  */
 export function apply(ctx: HostContextLike, config: DescInjectConfig = {}): void {
   const enabledByDefault = config.enabledByDefault === true
-  const prefixes = Array.isArray(config.prefixes) && config.prefixes.length > 0
-    ? config.prefixes.map(String)
-    : [...DEFAULT_PREFIXES]
+  const includePrefixes = Array.isArray(config.prefixes) ? config.prefixes.map(String) : []
+  const excludePrefixes = Array.isArray(config.excludePrefixes) ? config.excludePrefixes.map(String) : []
+  const unknownOrigin = config.unknownOrigin === 'plugin' ? 'plugin' : 'native'
   const home = resolveDshHome()
 
   /** Live agents, by session id (they share the id). */
@@ -208,9 +256,25 @@ export function apply(ctx: HostContextLike, config: DescInjectConfig = {}): void
   const sealed = new Set<string>()
   /** Guard against re-entrant reconciliation from our own registrations. */
   let reconciling = false
+  /** Depth of our own shadow registrations/disposals (ignored by provenance). */
+  let selfRegistration = 0
+  /** Registration provenance observed since this plugin loaded, by tool name. */
+  const origins = new Map<string, ToolOrigin>()
+  /** Registered names across every layer as of the previous change. */
+  let knownNames = new Set<string>()
+  /** Last non-own `ctx.tools` access (created by Cordis before any wrapper). */
+  let lastAccess: ToolsAccess | undefined
+  /** This plugin's own fiber name, so its service accesses are ignored. */
+  const selfFiber: string | undefined = ctx.fiber?.name
+
+  /** The `agents` service once Cordis provides it (see the `inject` note). */
+  let agents: { get(id: string): AgentLike | undefined } | undefined
+  ctx.inject(['agents'], (agentCtx) => {
+    agents = agentCtx.agents
+  })
 
   const parentOf = (sessionId: string): string | undefined =>
-    ctx.agents.get(sessionId)?.session.parentSession
+    agents?.get(sessionId)?.session.parentSession
 
   const modeOf = (agent: AgentLike): boolean => {
     const sessionId = agent.session.id
@@ -248,6 +312,82 @@ export function apply(ctx: HostContextLike, config: DescInjectConfig = {}): void
     return statusOf(agent)
   }
 
+  /** The live layer tables, when this Host exposes them. */
+  const registryLayers = (): ToolsLayersLike | undefined => {
+    try {
+      return ctx.tools.layers
+    } catch {
+      return undefined
+    }
+  }
+
+  /**
+   * Every registered name across the deployment and scoped layers. Layer
+   * tables are restriction-independent, so the snapshot does not shrink when
+   * a preset or capability policy denies a tool.
+   */
+  const registeredNames = (): Set<string> => {
+    const names = new Set<string>()
+    const layers = registryLayers()
+    if (layers !== undefined) {
+      for (const [name] of layers.global?.tools?.entries?.() ?? []) names.add(name)
+      let scoped: Iterable<ToolLayerLike> = []
+      try {
+        scoped = layers.scoped?.values?.() ?? []
+      } catch {
+        scoped = []
+      }
+      for (const layer of scoped) for (const [name] of layer?.tools?.entries?.() ?? []) names.add(name)
+      return names
+    }
+    // Older Host without layer tables: visible definitions only.
+    for (const definition of ctx.tools.definitions()) names.add(definition.name)
+    for (const agent of liveAgents.values()) {
+      for (const definition of ctx.tools.definitions(agent)) names.add(definition.name)
+    }
+    return names
+  }
+
+  /** Which registry layer a visible name came from for this agent. */
+  const layerOf = (
+    agent: AgentLike,
+    name: string,
+    deployment: ReadonlyMap<string, ToolDefinitionLike>,
+  ): ToolLayerKind => {
+    const layers = registryLayers()
+    if (layers === undefined) return deployment.has(name) ? 'deployment' : 'scoped'
+    try {
+      const own = layers.peek?.(agent)
+      if (own?.tools?.has?.(name) === true) return 'agent'
+      const chain = layers.chainLayers?.(agent) ?? []
+      for (let index = chain.length - 1; index >= 0; index -= 1) {
+        const layer = chain[index]
+        if (layer === own) continue
+        if (layer?.tools?.has?.(name) === true) return 'scoped'
+      }
+      if (layers.global?.tools?.has?.(name) === true) return 'deployment'
+    } catch {
+      /* layer introspection is best-effort */
+    }
+    return deployment.has(name) ? 'deployment' : 'scoped'
+  }
+
+  /** The audit policy for one visible registration. */
+  const allowed = (
+    agent: AgentLike,
+    name: string,
+    parameters: unknown,
+    deployment: ReadonlyMap<string, ToolDefinitionLike>,
+  ): boolean => shouldInject({
+    name,
+    parameters,
+    origin: origins.get(name),
+    layer: layerOf(agent, name, deployment),
+    includePrefixes,
+    excludePrefixes,
+    unknownOrigin,
+  })
+
   /**
    * The activation gate of one name as the agent currently sees it. A shadow is
    * a scoped registration, so it must carry the source `when` explicitly: the
@@ -264,6 +404,30 @@ export function apply(ctx: HostContextLike, config: DescInjectConfig = {}): void
     }
   }
 
+  /** Register one shadow without letting its own change pollute provenance. */
+  const registerShadow = (
+    agent: AgentLike,
+    definition: ToolDefinitionLike,
+    when: ActivationWhen | undefined,
+  ): (() => void) => {
+    selfRegistration += 1
+    try {
+      return agent.ctx.tools.register(definition, when === undefined ? undefined : { when })
+    } finally {
+      selfRegistration -= 1
+    }
+  }
+
+  /** Dispose one shadow without letting its own change pollute provenance. */
+  const disposeShadow = (entry: ShadowEntry): void => {
+    selfRegistration += 1
+    try {
+      entry.dispose()
+    } finally {
+      selfRegistration -= 1
+    }
+  }
+
   /** Bring one agent's shadows in line with the current global definitions. */
   const reconcile = (agent: AgentLike): void => {
     const registered = shadows.get(agent.id) ?? new Map<string, ShadowEntry>()
@@ -272,7 +436,7 @@ export function apply(ctx: HostContextLike, config: DescInjectConfig = {}): void
     patched.set(agent.id, decorated)
 
     if (!modeOf(agent)) {
-      for (const entry of registered.values()) entry.dispose()
+      for (const entry of registered.values()) disposeShadow(entry)
       registered.clear()
       for (const entry of decorated.values()) entry.restore()
       decorated.clear()
@@ -290,7 +454,7 @@ export function apply(ctx: HostContextLike, config: DescInjectConfig = {}): void
     const wanted = new Map<string, { source: ToolDefinitionLike; when?: ActivationWhen }>()
     const keep = new Set<string>()
     for (const [name, source] of deployment) {
-      if (!injectable(name, source.parameters, prefixes)) continue
+      if (!allowed(agent, name, source.parameters, deployment)) continue
       const current = visible.get(name)
       if (current === undefined) continue
       if (current === source) {
@@ -313,15 +477,17 @@ export function apply(ctx: HostContextLike, config: DescInjectConfig = {}): void
     for (const [name, definition] of visible) {
       if (deployment.get(name) === definition) continue
       if (registered.get(name)?.definition === definition) continue
+      // Already decorated in place: keep it. Its parameters now carry the
+      // injected property, so the schema test would reject it as a new source.
       if (decorated.get(name)?.definition === definition) { scoped.set(name, definition); continue }
-      if (!injectable(name, definition.parameters, prefixes)) continue
+      if (!allowed(agent, name, definition.parameters, deployment)) continue
       scoped.set(name, definition)
     }
 
     for (const [name, entry] of [...registered]) {
       if (keep.has(name)) continue
       if (wanted.get(name)?.source === entry.source) continue
-      entry.dispose()
+      disposeShadow(entry)
       registered.delete(name)
     }
 
@@ -329,7 +495,7 @@ export function apply(ctx: HostContextLike, config: DescInjectConfig = {}): void
       if (registered.has(name)) continue
       const shadowDefinition = decorateDefinition(want.source)
       try {
-        const dispose = agent.ctx.tools.register(shadowDefinition, want.when === undefined ? undefined : { when: want.when })
+        const dispose = registerShadow(agent, shadowDefinition, want.when)
         registered.set(name, { definition: shadowDefinition, source: want.source, dispose })
       } catch (error) {
         ctx.logger?.warn?.(`desc-inject: cannot shadow "${name}" for "${agent.id}": ${String(error)}`)
@@ -350,6 +516,26 @@ export function apply(ctx: HostContextLike, config: DescInjectConfig = {}): void
     }
   }
 
+  // Cordis creates the `internal/get` error inside the proxy get trap, *before*
+  // the caller invokes `register`. Its first application frame is therefore the
+  // real registering plugin, even when another plugin wraps `tools.register`
+  // (dsh-context does) and its wrapper frame would mask the caller later.
+  try {
+    ctx.on('internal/get', (accessCtx: unknown, property: string, error: unknown, next: () => unknown) => {
+      const result = next()
+      if (property !== 'tools') return result
+      const name = (accessCtx as { fiber?: { name?: string } } | undefined)?.fiber?.name
+      if (name === undefined || name === selfFiber) return result
+      lastAccess = {
+        ...name === undefined ? {} : { fiber: name },
+        ...error instanceof Error ? { stack: error.stack } : {},
+      }
+      return result
+    })
+  } catch {
+    // Older Host without the internal/get signal: the registration stack remains.
+  }
+
   // Every new agent (including inherited subagents and resumed sessions) gets
   // its shadows here; later tool/MCP changes reconcile all live agents.
   ctx.on('agent/created', ({ agent }) => {
@@ -357,10 +543,31 @@ export function apply(ctx: HostContextLike, config: DescInjectConfig = {}): void
     agent.ctx.effect(() => () => {
       liveAgents.delete(agent.id)
       shadows.delete(agent.id)
+      patched.delete(agent.id)
     })
     if (modeOf(agent)) reconcile(agent)
   })
   ctx.on('tools/change', () => {
+    // Provenance must be read at the top: the registration stack is only
+    // complete inside this synchronous change notification. Prefer the
+    // `internal/get` access stack (wrapper-free); fall back to the registration
+    // stack when the caller cached its `tools` reference earlier.
+    const accessStack = lastAccess?.stack
+    lastAccess = undefined
+    const stack = selfRegistration === 0 ? captureRegistrationStack() : undefined
+    const current = registeredNames()
+    if (selfRegistration === 0) {
+      const added = [...current].filter(name => !knownNames.has(name))
+      if (added.length > 0) {
+        const access = classifyRegistrationStack(accessStack)
+        const registration = stack === undefined ? { kind: 'unknown' as const } : classifyRegistrationStack(stack)
+        const origin = combineOrigins(access, registration)
+        for (const name of added) origins.set(name, origin)
+      }
+    }
+    for (const name of [...origins.keys()]) if (!current.has(name)) origins.delete(name)
+    knownNames = current
+
     if (reconciling) return
     reconciling = true
     try {
@@ -375,6 +582,9 @@ export function apply(ctx: HostContextLike, config: DescInjectConfig = {}): void
       reconciling = false
     }
   })
+
+  /** Names already registered before this plugin loaded have no provenance. */
+  knownNames = registeredNames()
 
   // First-screen switch transport: no command execution, so mounting or
   // toggling the switch never writes a command row into the transcript.
@@ -393,7 +603,7 @@ export function apply(ctx: HostContextLike, config: DescInjectConfig = {}): void
         }
         const url = new URL(req.url ?? '/', 'http://127.0.0.1')
         const sessionId = url.searchParams.get('sessionId') ?? ''
-        const agent = sessionId.length > 0 ? ctx.agents.get(sessionId) : undefined
+        const agent = sessionId.length > 0 ? agents?.get(sessionId) : undefined
         if (agent === undefined) {
           sendJson(res, 404, { error: 'session not found' })
           return
@@ -434,7 +644,7 @@ export function apply(ctx: HostContextLike, config: DescInjectConfig = {}): void
     commands.register({
       definitionId: 'dsh-trace-inspect/desc-inject',
       name: COMMAND_NAME,
-      description: '开启或关闭本对话的工具审计（开启后注入类工具多一个 description 参数，记录调用目的，仅用于轮次轨迹）',
+      description: '开启或关闭本对话的工具审计（开启后插件注册的工具多一个 description 参数，记录调用目的；宿主/preset 原生工具不受影响）',
       input: { hint: '[on|off|status]' },
       handler: ({ agent, rawInput }: { agent: AgentLike; rawInput: string }) => {
         const argument = String(rawInput ?? '').trim().toLowerCase()
@@ -459,7 +669,7 @@ export function apply(ctx: HostContextLike, config: DescInjectConfig = {}): void
         return {
           kind: 'success' as const,
           text: enabled
-            ? '已开启：本对话后续注入类工具会带 description 参数（已固化）。'
+            ? '已开启：本对话后续插件注册的工具会带 description 参数（已固化）。'
             : '已关闭：本对话不注入 description 参数（已固化）。',
         }
       },

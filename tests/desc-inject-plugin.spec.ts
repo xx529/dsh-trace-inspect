@@ -94,13 +94,50 @@ interface Harness {
   definitions: FakeDefinition[]
 }
 
-function harness(config: { enabledByDefault?: boolean; prefixes?: string[] } = {}): Harness {
+interface HarnessConfig {
+  enabledByDefault?: boolean
+  prefixes?: string[]
+  excludePrefixes?: string[]
+  unknownOrigin?: 'native' | 'plugin'
+  /** Tools registered before the plugin loads (no observable provenance). */
+  initialDefinitions?: FakeDefinition[]
+}
+
+function harness(config: HarnessConfig = {}): Harness {
   const listeners = new Map<string, Array<(payload: { agent: FakeAgent }) => void>>()
   const agents = new Map<string, FakeAgent>()
-  const definitions: FakeDefinition[] = []
+  const definitions: FakeDefinition[] = [...config.initialDefinitions ?? []]
   const scopedTools = new Map<string, FakeDefinition[]>()
+  const agentLayers = new Map<string, { tools: { has(name: string): boolean; entries(): Iterable<[string, FakeDefinition]> } }>()
   let command: { handler: (input: { agent: FakeAgent; rawInput: string }) => { kind: string; text: string } } | undefined
   let route: { path: string; handler: (req: never, res: never) => Promise<void> } | undefined
+
+  /** Mirrors `tools.layers`: one global table plus one table per agent scope. */
+  const agentEntries = (scope: FakeAgent): Map<string, FakeDefinition> => {
+    const entries = new Map<string, FakeDefinition>()
+    for (const value of scopedTools.get(scope.id) ?? []) entries.set(value.name, value)
+    for (const entry of scope.shadowEntries) entries.set(entry.definition.name, entry.definition)
+    return entries
+  }
+  const layerFor = (scope: FakeAgent) => {
+    let layer = agentLayers.get(scope.id)
+    if (layer === undefined) {
+      layer = {
+        tools: {
+          has: (name: string) => agentEntries(scope).has(name),
+          entries: () => agentEntries(scope).entries(),
+        },
+      }
+      agentLayers.set(scope.id, layer)
+    }
+    return layer
+  }
+  const globalLayer = {
+    tools: {
+      has: (name: string) => definitions.some(value => value.name === name),
+      entries: () => definitions.map(value => [value.name, value] as [string, FakeDefinition]),
+    },
+  }
 
   /** Mirror the real service: nearer layers (scoped, then agent shadows) win. */
   const visibleFor = (scope: FakeAgent): FakeDefinition[] => {
@@ -113,6 +150,14 @@ function harness(config: { enabledByDefault?: boolean; prefixes?: string[] } = {
 
   const ctx = {
     tools: {
+      layers: {
+        global: globalLayer,
+        get scoped() {
+          return new Map([...agents.values()].map(scope => [scope.id, layerFor(scope)] as const))
+        },
+        peek: (scope?: FakeAgent) => (scope === undefined ? undefined : layerFor(scope)),
+        chainLayers: (scope?: FakeAgent) => (scope === undefined ? [] : [layerFor(scope)]),
+      },
       definitions: (scope?: FakeAgent) => (scope === undefined ? definitions : visibleFor(scope)),
       view: (scope?: FakeAgent) => {
         const registrations = new Map<string, { definition: FakeDefinition; when?: WhenFn }>()
@@ -133,24 +178,30 @@ function harness(config: { enabledByDefault?: boolean; prefixes?: string[] } = {
       list.push(listener)
       listeners.set(event, list)
     },
-    inject: (_names: readonly string[], callback: (scope: {
-      commands: { register: (value: never) => void }
-      webServer: { register: (value: never) => void }
+    inject: (names: readonly string[], callback: (scope: {
+      agents?: { get: (id: string) => FakeAgent | undefined }
+      commands?: { register: (value: never) => void }
+      webServer?: { register: (value: never) => void }
     }) => void) => {
-      callback({
-        commands: {
+      const scope: Parameters<typeof callback>[0] = {}
+      if (names.includes('agents')) scope.agents = { get: (id: string) => agents.get(id) }
+      if (names.includes('commands')) {
+        scope.commands = {
           register: (value: never) => {
             command = value as never
             return () => {}
           },
-        },
-        webServer: {
+        }
+      }
+      if (names.includes('webServer')) {
+        scope.webServer = {
           register: (value: never) => {
             route = value as never
             return () => {}
           },
-        },
-      })
+        }
+      }
+      callback(scope)
     },
   }
 
@@ -162,6 +213,9 @@ function harness(config: { enabledByDefault?: boolean; prefixes?: string[] } = {
       const list = scopedTools.get(agentId) ?? []
       list.push(value)
       scopedTools.set(agentId, list)
+      // A real per-agent MCP server registers through the service, which emits
+      // `tools/change`; provenance is captured from that synchronous stack.
+      for (const listener of listeners.get('tools/change') ?? []) listener({ agent: undefined as never })
     },
     create(agentValue: FakeAgent) {
       agents.set(agentValue.id, agentValue)
@@ -416,7 +470,7 @@ describe('desc-inject plugin — agent-scoped tools (per-agent MCP servers)', ()
 })
 
 describe('desc-inject plugin — default families and shadow lifecycle', () => {
-  it('injects commander_* tools with the default prefixes', () => {
+  it('audits a plugin tool without any name-family allowlist (commander_*)', () => {
     const plugin = harness()
     const commander = definition('commander_task_create')
     plugin.changeTools([commander])
@@ -467,6 +521,58 @@ describe('desc-inject plugin — default families and shadow lifecycle', () => {
 
     plugin.changeTools([definition('mcp__probe__probe')])
     expect(session.shadows).toHaveLength(1)
+    expect(session.shadows[0]?.parameters.properties).toHaveProperty(PARAM_NAME)
+  })
+})
+
+describe('desc-inject plugin — provenance fallback and explicit overrides', () => {
+  it('does not audit a tool registered before the plugin loaded (unknown = native)', () => {
+    const plugin = harness({ enabledByDefault: true, initialDefinitions: [definition('legacy_widget')] })
+    const session = agent('session-legacy')
+    plugin.create(session)
+    expect(session.shadows).toHaveLength(0)
+  })
+
+  it('audits an unknown pre-existing tool when unknownOrigin is plugin', () => {
+    const plugin = harness({
+      enabledByDefault: true,
+      initialDefinitions: [definition('legacy_widget')],
+      unknownOrigin: 'plugin',
+    })
+    const session = agent('session-legacy-plugin')
+    plugin.create(session)
+    expect(session.shadows.map(value => value.name)).toEqual(['legacy_widget'])
+    expect(session.shadows[0]?.parameters.properties).toHaveProperty(PARAM_NAME)
+  })
+
+  it('force-includes an unknown native-looking tool through prefixes', () => {
+    const plugin = harness({
+      enabledByDefault: true,
+      initialDefinitions: [definition('legacy_widget')],
+      prefixes: ['legacy_'],
+    })
+    const session = agent('session-legacy-prefix')
+    plugin.create(session)
+    expect(session.shadows.map(value => value.name)).toEqual(['legacy_widget'])
+  })
+
+  it('excludes a plugin tool through excludePrefixes (exclude wins)', () => {
+    const plugin = harness({
+      enabledByDefault: true,
+      excludePrefixes: ['acme_'],
+    })
+    plugin.changeTools([definition('acme_widget_create'), definition('other_plugin_tool')])
+    const session = agent('session-exclude')
+    plugin.create(session)
+    expect(session.shadows.map(value => value.name)).toEqual(['other_plugin_tool'])
+  })
+
+  it('audits a third-party plugin tool registered after load (no family allowlist)', () => {
+    const plugin = harness({ enabledByDefault: true })
+    plugin.changeTools([definition('acme_widget_create')])
+    const session = agent('session-third-party')
+    plugin.create(session)
+    expect(session.shadows.map(value => value.name)).toEqual(['acme_widget_create'])
     expect(session.shadows[0]?.parameters.properties).toHaveProperty(PARAM_NAME)
   })
 })
