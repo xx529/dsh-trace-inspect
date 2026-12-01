@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.12.18] - 2026-12-01
+
+### Added
+
+- **轮次头部与整体汇总补上压缩（compact）统计**：DSH 的压缩事件是 `compaction/start` → `compaction/summary` → `compaction/end`（以 `compactionId` 配对）。`summary.data.shadowedTokenCount` 是本次压缩从活动上下文里折叠掉的 token 数（dsh-compaction `region.ts`：`selectedNodes.reduce(... heuristicTokens)`），`start.time → summary.time` 是压缩耗时；DSH 自身的 `contextTimeline.totals.compactions` 同样按 summary 计数（本机实测 7 个 summary ↔ totals.compactions=7）。现在：
+  - **轮次**：`TrailTurn` 新增 `compactions` / `compactionTokens` / `compactionMs`；头部簇徽标新增青色折叠 glyph + 次数（无压缩不显示），title 为「压缩 N 次 · 节省 X tokens · Ys」。
+  - **整体**：`TrailStats` 新增同样的三项；汇总行新增 compact chip（可点选，把正文筛到压缩行）与 `−473K tokens` 节省量文案，title 带完整 token 数与总耗时。
+  - **口径**：只统计有 `compaction/summary` 的成功压缩（失败的 attempt 不计）；发生在两轮之间的独立压缩（手动 `/compact`）归到它刚刚折叠的那一轮，保证「徽标次数 = 事件列表里的 compact 行数」；全局计数与 DSH 的 `totals.compactions` 同为 summary 数。
+- 压缩行本身携带 `tokens` / `ms` / `compactionId`；`compaction/start` 的 `compactionId` 用于配对计时，没有 start 或旧日志缺字段时显示 0，不做估算。
+- `wire.ts` 的 fallback 投影透传 `compactionId` / `shadowedTokenCount` / `turn`（start/end 还带 `error`），窗口路径与路由回退路径口径一致。
+
+### Verification
+
+- 新增用例：fold（轮内 / 轮间 / 缺字段）、增量 folder（batch-equal + stats）、TrailTab（头部徽标、汇总 chip、节省量、compact 筛选、无压缩会话）、wire 投影。
+- 全量 **698 例 / 26 文件**通过；`pnpm typecheck` 0；`pnpm build` + bundle contract check 通过。
+- 真机渲染（`.verify/compaction-stats-*`：真实 `TrailTab` + 真实样式表，460px，2 轮，含轮内压缩 + compact-checkpoint）：改动前无徽标 / chip / 节省量；改动后 #2 头部出现折叠 glyph + 1，汇总行出现 compact chip + `−473K tokens`，与事件列表的 1 行 compact、1 行 compact-checkpoint 对得上。
+
 ## [0.12.17] - 2026-11-26
 
 ### Changed

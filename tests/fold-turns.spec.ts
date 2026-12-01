@@ -12,6 +12,7 @@ interface Ev {
 }
 
 const ev = (type: string, seq: number, data: Record<string, unknown> = {}): Ev => ({ type, seq, data })
+const timed = (type: string, seq: number, time: number, data: Record<string, unknown> = {}): Ev => ({ type, seq, time, data })
 
 const user = (seq: number, content: unknown): Ev => ev('user/message', seq, {
   content,
@@ -236,6 +237,61 @@ describe('foldTurns — tool steps', () => {
       turnEnd(4, 1),
     ])
     expect(turns[0].items.map((item) => item.kind)).toEqual(['input', 'compaction'])
+  })
+
+  it('compaction stats: shadowed tokens + start→summary time roll into the turn (v0.12.18)', () => {
+    const turns = foldTurns([
+      user(1, 'x'), turnStart(2, 1),
+      toolCall(3, 'bash', 'pwd'),
+      timed('compaction/start', 4, 1_000, { compactionId: 'cp1', turn: 1 }),
+      timed('compaction/summary', 5, 3_500, {
+        compactionId: 'cp1',
+        summary: [{ type: 'text', text: '## Primary Request\n- folded' }],
+        shadowedTokenCount: 473_332,
+      }),
+      timed('compaction/end', 6, 3_501, { compactionId: 'cp1', turn: 1 }),
+      turnEnd(7, 1),
+    ])
+    const turn = turns[0]
+    // DSH logs these two fields on the summary: the shadowed surface's
+    // heuristic tokens and (via the paired start) the compaction wall time.
+    expect(turn.compactions).toBe(1)
+    expect(turn.compactionTokens).toBe(473_332)
+    expect(turn.compactionMs).toBe(2_500)
+    const item = turn.items.find((entry) => entry.kind === 'compaction')
+    expect(item).toMatchObject({ tokens: 473_332, ms: 2_500, compactionId: 'cp1' })
+  })
+
+  it('a compaction between turns is folded into the turn it just summarized (v0.12.18)', () => {
+    const turns = foldTurns([
+      user(1, 'a'), turnStart(2, 1), turnEnd(3, 1),
+      timed('compaction/start', 4, 1_000, { compactionId: 'cp1' }),
+      timed('compaction/summary', 5, 2_000, {
+        compactionId: 'cp1',
+        summary: [{ type: 'text', text: 'folded earlier context' }],
+        shadowedTokenCount: 1_500,
+      }),
+      timed('compaction/end', 6, 2_001, { compactionId: 'cp1' }),
+      user(7, 'b'), turnStart(8, 2), turnEnd(9, 2),
+    ])
+    // A manual /compact (standalone bracket, start turn = null) still shows on
+    // the turn whose history it folded, so row and badge agree.
+    expect(turns[0].items.map((item) => item.kind)).toEqual(['input', 'compaction'])
+    expect(turns[0].compactions).toBe(1)
+    expect(turns[0].compactionTokens).toBe(1_500)
+    expect(turns[0].compactionMs).toBe(1_000)
+    expect(turns[1].compactions).toBe(0)
+  })
+
+  it('a compaction row without stats fields still counts, with 0 savings/time (old logs)', () => {
+    const turns = foldTurns([
+      user(1, 'x'), turnStart(2, 1),
+      ev('compaction/summary', 3, { summary: [{ type: 'text', text: 'older host' }] }),
+      turnEnd(4, 1),
+    ])
+    expect(turns[0].compactions).toBe(1)
+    expect(turns[0].compactionTokens).toBe(0)
+    expect(turns[0].compactionMs).toBe(0)
   })
 
   it('command/run is ignored', () => {

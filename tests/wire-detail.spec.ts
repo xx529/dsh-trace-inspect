@@ -422,3 +422,38 @@ describe('regression: fold-facing text fields stay text-only', () => {
     expect(dataOf(out).message).toEqual({ content: [{ type: 'text', text: 'visible' }] })
   })
 })
+
+describe('compaction projection (v0.12.18)', () => {
+  it('keeps the summary content, shadowed token count and compaction identity', () => {
+    const out = project(ev({
+      type: 'compaction/summary',
+      seq: 9,
+      time: 100,
+      data: {
+        compactionId: 'cp1',
+        shadowedTokenCount: 473_332.9,
+        provider: 'p',
+        model: 'm',
+        summary: [{ type: 'text', text: '## folded context' }],
+      },
+    }))
+    const data = dataOf(out)
+    expect(data.summary).toEqual([{ type: 'text', text: '## folded context' }])
+    expect(data.compactionId).toBe('cp1')
+    expect(data.shadowedTokenCount).toBe(473_332)
+    // Payload discipline: provider metadata / usage stay out of the wire.
+    expect(data.provider).toBeUndefined()
+    expect(data.usage).toBeUndefined()
+  })
+
+  it('keeps the start/end bracket identity for duration + turn attribution', () => {
+    const start = dataOf(project(ev({
+      type: 'compaction/start', seq: 8, time: 90, data: { compactionId: 'cp1', turn: 3 },
+    })))
+    expect(start).toEqual({ compactionId: 'cp1', turn: 3 })
+    const end = dataOf(project(ev({
+      type: 'compaction/end', seq: 10, data: { compactionId: 'cp1', turn: 3, error: 'Connection error.' },
+    })))
+    expect(end).toEqual({ compactionId: 'cp1', turn: 3, error: 'Connection error.' })
+  })
+})

@@ -15,6 +15,7 @@ interface Ev {
 }
 
 const ev = (type: string, seq: number, data: Record<string, unknown> = {}): Ev => ({ type, seq, data })
+const timed = (type: string, seq: number, time: number, data: Record<string, unknown> = {}): Ev => ({ type, seq, time, data })
 const user = (seq: number, content: unknown): Ev => ev('user/message', seq, {
   content,
   message: { source: { kind: 'user' } },
@@ -39,12 +40,18 @@ const toolError = (seq: number, callId: string): Ev => ev('tool/result', seq, {
 })
 
 /** Reference stats: derive from turns exactly like TrailTab does. */
-function referenceStats(turns: TrailTurn[]): { total: number; failed: number; tools: Array<{ name: string; count: number }> } {
+function referenceStats(turns: TrailTurn[]): { total: number; failed: number; tools: Array<{ name: string; count: number }>; compactions: number; compactionTokens: number; compactionMs: number } {
   let total = 0
   let failed = 0
+  let compactions = 0
+  let compactionTokens = 0
+  let compactionMs = 0
   const byTool = new Map<string, number>()
   for (const turn of turns) {
     total += turn.stepsCount
+    compactions += turn.compactions
+    compactionTokens += turn.compactionTokens
+    compactionMs += turn.compactionMs
     for (const step of stepsOf(turn)) {
       // v0.10.36: the same predicate the rows / per-turn badge use.
       const isFailed = step.kind === 'error' || step.result?.isError === true
@@ -56,6 +63,9 @@ function referenceStats(turns: TrailTurn[]): { total: number; failed: number; to
     total,
     failed,
     tools: [...byTool.entries()].sort((a, b) => b[1] - a[1]).map(([name, count]) => ({ name, count })),
+    compactions,
+    compactionTokens,
+    compactionMs,
   }
 }
 
@@ -92,7 +102,7 @@ describe('TrailFolder stats predicate (v0.10.36)', () => {
     for (const e of events) folder.push(e as unknown as SessionEventLike)
     // Old behaviour counted only kind === 'error' → this showed 0 failures while
     // the turn badge showed 1.
-    expect(folder.stats()).toEqual({ total: 1, failed: 1, tools: [] })
+    expect(folder.stats()).toEqual({ total: 1, failed: 1, tools: [], compactions: 0, compactionTokens: 0, compactionMs: 0 })
   })
 
   it('wire errors and isError results are counted the same way (and total = failed + tools)', () => {
@@ -175,6 +185,43 @@ describe('TrailFolder ≡ foldTurns (batch reference)', () => {
       ev('command/run', 4, { args: '/plan' }),
       assistant(5, 'ok'), turnEnd(6, 1),
     ])
+  })
+
+  it('compaction stats stay batch-equal through the incremental folder (v0.12.18)', () => {
+    assertIncrementalEqualsBatch([
+      user(1, 'a'), turnStart(2, 1), toolCall(3, 'bash', 'pwd', 'c3'), turnEnd(4, 1),
+      // Standalone bracket between turns (manual /compact): belongs to turn 1.
+      timed('compaction/start', 5, 1_000, { compactionId: 'cp1' }),
+      timed('compaction/summary', 6, 3_000, {
+        compactionId: 'cp1',
+        summary: [{ type: 'text', text: 'folded a' }],
+        shadowedTokenCount: 1_500,
+      }),
+      timed('compaction/end', 7, 3_001, { compactionId: 'cp1' }),
+      user(8, 'b'), turnStart(9, 2), turnEnd(10, 2),
+    ])
+  })
+
+  it('stats() carries the same compaction ledger as the folded turns (v0.12.18)', () => {
+    const folder = new TrailFolder()
+    for (const event of [
+      user(1, 'a'), turnStart(2, 1), turnEnd(3, 1),
+      timed('compaction/start', 4, 1_000, { compactionId: 'cp1' }),
+      timed('compaction/summary', 5, 3_000, {
+        compactionId: 'cp1',
+        summary: [{ type: 'text', text: 'folded a' }],
+        shadowedTokenCount: 1_500,
+      }),
+      timed('compaction/end', 6, 3_001, { compactionId: 'cp1' }),
+    ]) folder.push(event as unknown as SessionEventLike)
+    const turns = folder.snapshot()
+    const stats = folder.stats()
+    expect(turns[0].compactions).toBe(1)
+    expect(stats.compactions).toBe(1)
+    expect(stats.compactionTokens).toBe(1_500)
+    expect(stats.compactionMs).toBe(2_000)
+    // Global ledger == sum of turn ledgers (every counted summary has a row).
+    expect(stats.compactions).toBe(turns.reduce((sum, turn) => sum + turn.compactions, 0))
   })
 
   it('malformed events are skipped like the batch fold', () => {

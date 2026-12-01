@@ -210,7 +210,7 @@ describe('parallelGroupsOf — consecutive same-step runs', () => {
     const groups = parallelGroupsOf([
       { kind: 'input', seq: 1, text: 'go', preview: 'go', chars: 2 },
       ...toolItems(stepOf(10, 1, 1), stepOf(20, 1, 1)),
-      { kind: 'compaction', seq: 30, preview: 'compacted' },
+      { kind: 'compaction', seq: 30, preview: 'compacted', tokens: 0, ms: 0 },
     ])
     expect(groups).toHaveLength(1)
     expect(groups[0].steps.map((step) => step.seq)).toEqual([10, 20])
@@ -223,7 +223,7 @@ describe('groupParallelItems — render entries', () => {
       { kind: 'output', seq: 5, text: 'plan', preview: 'plan' },
       ...toolItems(stepOf(10, 1, 1), stepOf(20, 1, 1)),
       { kind: 'tool', step: stepOf(30, 1, 2) },
-      { kind: 'compaction', seq: 40, preview: 'fold' },
+      { kind: 'compaction', seq: 40, preview: 'fold', tokens: 0, ms: 0 },
     ]
     const entries = groupParallelItems(items)
     expect(entries.map((entry) => entry.kind)).toEqual(['item', 'group', 'item', 'item'])

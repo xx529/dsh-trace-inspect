@@ -981,6 +981,18 @@ export const trailCss = `
 .ttl-summaryStat { color: var(--dsw-alias-label-secondary, #cfd3d6); font-size: 12px; font-weight: 500; }
 .ttl-summaryFail { color: var(--dsw-alias-state-error-primary, #f2726f); font-size: 10.5px; }
 .ttl-summarySpacer { flex: 1; }
+/* v0.12.18: compaction savings on the summary line — quiet and tabular; the
+   full token count + start→summary time live in the element's title. */
+.ttl-summarySaved {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--dsw-alias-label-tertiary, #9ba1a7);
+  font-size: 10.5px;
+  font-variant-numeric: tabular-nums;
+}
 .ttl-summaryDur { color: var(--dsw-alias-label-quaternary, #7b8086); font-size: 10.5px; font-variant-numeric: tabular-nums; }
 /* v0.12.8: the summary-row master toggle (「全部展开 / 全部收起」) — a quiet
    inline chip that reads as part of the count line, not as another filter. */

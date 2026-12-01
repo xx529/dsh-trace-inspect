@@ -403,8 +403,28 @@ export function projectEvent(event: SessionEventLike): SessionEventLike {
     }
 
     case 'compaction/summary': {
+      // v0.12.18: the summary content is the row preview, but the compaction's
+      // own stats ride beside it: `shadowedTokenCount` is the tokens DSH removed
+      // from the active surface, and `compactionId` pairs the row with its
+      // start/end bracket (the plugin's turn + summary counters read both).
       const summary = projectContent(data.summary, TEXT_CAP)
-      return summary !== undefined ? withData(base, { summary }) : base
+      const out: Record<string, unknown> = {}
+      if (summary !== undefined) out.summary = summary
+      if (typeof data.compactionId === 'string' && data.compactionId.length > 0) out.compactionId = data.compactionId
+      if (typeof data.shadowedTokenCount === 'number' && Number.isFinite(data.shadowedTokenCount) && data.shadowedTokenCount >= 0) {
+        out.shadowedTokenCount = Math.floor(data.shadowedTokenCount)
+      }
+      if (typeof data.turn === 'number') out.turn = data.turn
+      return Object.keys(out).length > 0 ? withData(base, out) : base
+    }
+
+    case 'compaction/start':
+    case 'compaction/end': {
+      const out: Record<string, unknown> = {}
+      if (typeof data.compactionId === 'string' && data.compactionId.length > 0) out.compactionId = data.compactionId
+      if (typeof data.turn === 'number') out.turn = data.turn
+      if (typeof data.error === 'string' && data.error.length > 0) out.error = data.error
+      return Object.keys(out).length > 0 ? withData(base, out) : base
     }
 
     default:

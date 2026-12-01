@@ -99,12 +99,18 @@ const rawReplace = (seq: number, callId: string, replacement: string, startSeq: 
 })
 
 /** Reference stats: derive from turns exactly like TrailTab does. */
-function referenceStats(turns: TrailTurn[]): { total: number; failed: number; tools: Array<{ name: string; count: number }> } {
+function referenceStats(turns: TrailTurn[]): { total: number; failed: number; tools: Array<{ name: string; count: number }>; compactions: number; compactionTokens: number; compactionMs: number } {
   let total = 0
   let failed = 0
+  let compactions = 0
+  let compactionTokens = 0
+  let compactionMs = 0
   const byTool = new Map<string, number>()
   for (const turn of turns) {
     total += turn.stepsCount
+    compactions += turn.compactions
+    compactionTokens += turn.compactionTokens
+    compactionMs += turn.compactionMs
     for (const step of stepsOf(turn)) {
       // v0.10.36: the same predicate the rows / per-turn badge use.
       const isFailed = step.kind === 'error' || step.result?.isError === true
@@ -116,6 +122,9 @@ function referenceStats(turns: TrailTurn[]): { total: number; failed: number; to
     total,
     failed,
     tools: [...byTool.entries()].sort((a, b) => b[1] - a[1]).map(([name, count]) => ({ name, count })),
+    compactions,
+    compactionTokens,
+    compactionMs,
   }
 }
 

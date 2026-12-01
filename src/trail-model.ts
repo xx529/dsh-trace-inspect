@@ -20,7 +20,10 @@
  *                     assistant output, an error, a compaction, a user
  *                     message or a turn end.
  *   output          = `assistant/message` text (last text block wins).
- *   compaction      = `compaction/summary` shown as a checkpoint row.
+ *   compaction      = `compaction/summary` shown as a checkpoint row; its
+ *                     `shadowedTokenCount` (tokens freed) and the paired
+ *                     `compaction/start` → summary wall time roll into the
+ *                     turn's and the global compaction counters.
  *   command/run     = ignored (mirrors the trajectory view).
  *
  * Fallback mode: a stream with NO turn/start events folds on
@@ -56,7 +59,13 @@ export type TurnItem =
   | { kind: 'input'; seq: number; text: string; preview: string; chars: number }
   | { kind: 'tool'; step: TrailStep }
   | { kind: 'output'; seq: number; text: string; preview: string }
-  | { kind: 'compaction'; seq: number; preview: string }
+  /**
+   * One completed `compaction/summary`. `tokens` is DSH's `shadowedTokenCount`
+   * (heuristic tokens removed from the active surface); `ms` is the wall time
+   * from the paired `compaction/start` to this summary. Both are 0 when the
+   * log/projected stream omits the field (old host), never guessed.
+   */
+  | { kind: 'compaction'; seq: number; preview: string; tokens: number; ms: number; compactionId?: string }
   | TrailContextItem
 
 /** One injected `user/message`, folded into a renderable row (v0.10.46). */
@@ -167,6 +176,12 @@ export interface TrailTurn {
   stepsCount: number
   /** Number of injected system-reminders / steering for this turn (not rendered). */
   contextCount: number
+  /** Completed compactions folded into this turn (`compaction/summary` rows). */
+  compactions: number
+  /** Sum of `shadowedTokenCount` over this turn's compactions. */
+  compactionTokens: number
+  /** Sum of compaction/start → summary wall time over this turn's compactions. */
+  compactionMs: number
   hasError: boolean
 }
 
@@ -175,6 +190,12 @@ export interface TrailStats {
   total: number
   failed: number
   tools: Array<{ name: string; count: number }>
+  /** Completed compactions in the loaded window (all `compaction/summary`s). */
+  compactions: number
+  /** Tokens removed from the active context by those compactions. */
+  compactionTokens: number
+  /** Wall time spent compacting (start → summary), ms. */
+  compactionMs: number
 }
 
 /** Preview length for one-line summaries. */
@@ -522,6 +543,9 @@ interface Builder {
   items: TurnItem[]
   steps: TrailStep[]
   contexts: Array<{ seq: number; text: string; preview: string }>
+  compactions: number
+  compactionTokens: number
+  compactionMs: number
   hasError: boolean
   startedAt?: number
   endedAt?: number
@@ -541,6 +565,9 @@ function newBuilder(turn: number | null): Builder {
     items: [],
     steps: [],
     contexts: [],
+    compactions: 0,
+    compactionTokens: 0,
+    compactionMs: 0,
     hasError: false,
   }
 }
@@ -551,6 +578,51 @@ function appendItem(builder: Builder, item: TurnItem): void {
     builder.steps.push(item.step)
     if (item.step.kind === 'error') builder.hasError = true
   }
+}
+
+/**
+ * Stats of one `compaction/summary`. DSH logs `shadowedTokenCount` — the
+ * heuristic tokens of the surface nodes the checkpoint replaced (dsh-compaction
+ * region.ts: `selectedNodes.reduce(... heuristicTokens)`); the wall time is the
+ * gap from the paired `compaction/start`, matched by `compactionId`. Fields are
+ * optional on older logs / projected streams, so a missing value is 0 — never
+ * estimated here.
+ */
+interface CompactionStats {
+  compactionId: string | null
+  tokens: number
+  ms: number
+}
+
+function compactionStatsOf(
+  data: Record<string, unknown>,
+  time: number | undefined,
+  starts: ReadonlyMap<string, number>,
+): CompactionStats {
+  const rawId = data.compactionId
+  const compactionId = typeof rawId === 'string' && rawId.length > 0 ? rawId : null
+  const declared = data.shadowedTokenCount
+  const tokens = typeof declared === 'number' && Number.isFinite(declared) && declared > 0
+    ? Math.floor(declared)
+    : 0
+  const start = compactionId === null ? undefined : starts.get(compactionId)
+  const ms = start !== undefined && time !== undefined && time >= start ? time - start : 0
+  return { compactionId, tokens, ms }
+}
+
+/** Append one completed compaction row and roll its stats into the turn. */
+function appendCompaction(builder: Builder, seq: number, preview: string, stats: CompactionStats): void {
+  appendItem(builder, {
+    kind: 'compaction',
+    seq,
+    preview,
+    tokens: stats.tokens,
+    ms: stats.ms,
+    ...(stats.compactionId === null ? {} : { compactionId: stats.compactionId }),
+  })
+  builder.compactions += 1
+  builder.compactionTokens += stats.tokens
+  builder.compactionMs += stats.ms
 }
 
 // ── tool/result content model (segment table) ────────────────────────────
@@ -988,6 +1060,9 @@ function finishBuilder(builder: Builder, index: number, boundarySeq: number): Tr
     items: builder.items,
     stepsCount: builder.steps.length,
     contextCount: builder.contexts.length,
+    compactions: builder.compactions,
+    compactionTokens: builder.compactionTokens,
+    compactionMs: builder.compactionMs,
     hasError: builder.hasError,
   }
 }
@@ -1020,6 +1095,8 @@ export function foldTurns(events: readonly SessionEventLike[]): TrailTurn[] {
   const index = new Map<number, Builder>()
   const order: number[] = []
   const pendingUser: Array<{ seq: number; text: string; chars: number }> = []
+  /** compactionId → compaction/start time, for start→summary wall time. */
+  const compactionStarts = new Map<string, number>()
   let current: Builder | null = null
   const results = new ResultIndex(
     (builder, step) => { appendItem(builder, { kind: 'tool', step }) },
@@ -1116,10 +1193,21 @@ export function foldTurns(events: readonly SessionEventLike[]): TrailTurn[] {
         results.applyToolResult(current, data, seq, event.surfaceOp, time)
         break
       }
+      case 'compaction/start': {
+        const id = typeof data.compactionId === 'string' ? data.compactionId : ''
+        if (id.length > 0 && time !== undefined) compactionStarts.set(id, time)
+        break
+      }
       case 'compaction/summary': {
         const preview = contentPreview(data.summary)
         if (preview.length === 0) break
-        if (current !== null) appendItem(current, { kind: 'compaction', seq, preview })
+        const stats = compactionStatsOf(data, time, compactionStarts)
+        // Mid-turn compaction: the open turn owns the row. Between turns
+        // (manual /compact, idle auto-compact) the row belongs to the turn that
+        // was just folded, so every counted compaction is also a visible row;
+        // only a compaction before the first turn stays global-only.
+        const owner = current ?? (order.length > 0 ? index.get(order[order.length - 1]) ?? null : null)
+        if (owner !== null) appendCompaction(owner, seq, preview, stats)
         break
       }
       default:
@@ -1262,6 +1350,11 @@ export class TrailFolder {
   private lastSeq = -1
   private total = 0
   private failed = 0
+  private compactions = 0
+  private compactionTokens = 0
+  private compactionMs = 0
+  /** compactionId → compaction/start time, for start→summary wall time. */
+  private readonly compactionStarts = new Map<string, number>()
   /** Last known failed state per step, so the global counter can follow
    * replacements that turn a failed result back into a healthy one. */
   private failedState = new WeakMap<TrailStep, boolean>()
@@ -1361,7 +1454,14 @@ export class TrailFolder {
     const tools = [...this.byTool.entries()]
       .sort((a, b) => b[1] - a[1])
       .map(([name, count]) => ({ name, count }))
-    return { total: this.total, failed: this.failed, tools }
+    return {
+      total: this.total,
+      failed: this.failed,
+      tools,
+      compactions: this.compactions,
+      compactionTokens: this.compactionTokens,
+      compactionMs: this.compactionMs,
+    }
   }
 
   // ── turn-mode application (mirrors foldTurns' switch verbatim) ─────────
@@ -1376,6 +1476,15 @@ export class TrailFolder {
       this.frozen.push(null)
     }
     return builder
+  }
+
+  /** Most recently started turn builder (owner of a between-turn compaction). */
+  private lastBuilder(): Builder | null {
+    for (let i = this.order.length - 1; i >= 0; i -= 1) {
+      const builder = this.builders.get(this.order[i])
+      if (builder !== undefined) return builder
+    }
+    return null
   }
 
   private markDirty(builder: Builder): void {
@@ -1514,13 +1623,26 @@ export class TrailFolder {
         this.results.applyToolResult(this.current, data, seq, surfaceOp, time)
         break
       }
+      case 'compaction/start': {
+        const id = typeof data.compactionId === 'string' ? data.compactionId : ''
+        if (id.length > 0 && time !== undefined) this.compactionStarts.set(id, time)
+        break
+      }
       case 'compaction/summary': {
         const preview = contentPreview(data.summary)
         if (preview.length === 0) break
-        if (this.current !== null) {
-          appendItem(this.current, { kind: 'compaction', seq, preview })
-          this.markDirty(this.current)
+        const stats = compactionStatsOf(data, time, this.compactionStarts)
+        const owner = this.current ?? this.lastBuilder()
+        if (owner !== null) {
+          appendCompaction(owner, seq, preview, stats)
+          this.markDirty(owner)
         }
+        // Global ledger follows the EVENT, not the row attribution: every
+        // summary in the loaded window counts once (DSH's totals.compactions
+        // counts summaries too), including a pre-first-turn compaction.
+        this.compactions += 1
+        this.compactionTokens += stats.tokens
+        this.compactionMs += stats.ms
         break
       }
       default:
@@ -1614,6 +1736,10 @@ export class TrailFolder {
     this.pendingUser.push(...pending)
     this.total = 0
     this.failed = 0
+    this.compactions = 0
+    this.compactionTokens = 0
+    this.compactionMs = 0
+    this.compactionStarts.clear()
     this.failedState = new WeakMap<TrailStep, boolean>()
     this.byTool.clear()
     this.results.reset()

@@ -155,6 +155,25 @@ function groupThousands(n: number): string {
   return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',')
 }
 
+/** Compact token count for tight rows: 473,332 → 473K; 1,200,000 → 1.2M. */
+function formatTokenCount(n: number): string {
+  if (n >= 1_000_000) return `${Math.round(n / 100_000) / 10}M`
+  if (n >= 10_000) return `${Math.round(n / 1_000)}K`
+  return groupThousands(n)
+}
+
+/**
+ * Tooltip/title of a compaction badge: the count is the visible statistic,
+ * the tokens DSH shadowed and the start→summary wall time ride in the hover.
+ * A missing token/ms field (old projected stream) is simply omitted.
+ */
+function compactionTitle(ui: UiStrings, count: number, tokens: number, ms: number): string {
+  const parts = [ui.compactionStat(count)]
+  if (tokens > 0) parts.push(ui.compactionSaved(groupThousands(tokens)))
+  if (ms > 0) parts.push(formatDuration(ms))
+  return parts.join(' · ')
+}
+
 /** `all` | `failed` | `inject` | `cluster:<ToolIconKind>` (the summary mix chips). */
 type StepFilter = 'all' | 'failed' | string
 
@@ -232,6 +251,10 @@ interface UiStrings {
   injectLabel: string
   /** Row role word of an injection; the product wants the English `context` (v0.10.52). */
   contextRole: string
+  /** Accessible label / title of a compaction count (v0.12.18). */
+  compactionStat: (n: number) => string
+  /** Saved-token run of a compaction tooltip (`tokens` is pre-grouped). */
+  compactionSaved: (tokens: string) => string
   /** Snapshot body mode: structured sections (default) vs the verbatim content (v0.10.54). */
   contextSectionsMode: string
   contextRawMode: string
@@ -275,6 +298,8 @@ const ZH_UI: UiStrings = {
   contextSupersedes: '取代先前的快照',
   injectLabel: '注入',
   contextRole: 'context',
+  compactionStat: (n) => `压缩 ${n} 次`,
+  compactionSaved: (tokens) => `节省 ${tokens} tokens`,
   contextSectionsMode: '分节',
   contextRawMode: '原文',
   contextViewLabel: '正文视图',
@@ -316,6 +341,8 @@ const EN_UI: UiStrings = {
   contextSupersedes: 'Supersedes earlier snapshots',
   injectLabel: 'Injections',
   contextRole: 'context',
+  compactionStat: (n) => `${n} compaction${n === 1 ? '' : 's'}`,
+  compactionSaved: (tokens) => `saved ${tokens} tokens`,
   contextSectionsMode: '分节',
   contextRawMode: '原文',
   contextViewLabel: '正文视图',
@@ -458,13 +485,14 @@ function clusterLabel(kind: ToolIconKind, lang: Lang): string {
  * `context` is the inbox glyph (not a ToolIcon kind); `alert` is the failure
  * triangle. Both keep the exact glyph their rows draw.
  */
-function clusterSlug(kind: ToolIconKind | 'context' | 'alert'): string {
+function clusterSlug(kind: ToolIconKind | 'context' | 'compaction' | 'alert'): string {
   switch (kind) {
     case 'terminal': return 'bash'
     case 'file-read': return 'read'
     case 'file-edit': return 'edit'
     case 'file-write': return 'write'
     case 'context': return 'inject'
+    case 'compaction': return 'compact'
     case 'alert': return 'failed'
     default: return kind
   }
@@ -648,6 +676,7 @@ const TurnRow = React.memo(function TurnRow(props: TurnRowProps): React.ReactEle
   const items = turn.items.filter((item) => {
     // v0.10.48: the 「注入」 chip narrows the turn body to its injections.
     if (filter === 'inject') return item.kind === 'context'
+    if (filter === 'compact') return item.kind === 'compaction'
     if (item.kind === 'tool') return matches(item.step)
     if (item.kind === 'input') return false
     return !isToolFilter && !searchActive
@@ -694,12 +723,18 @@ const TurnRow = React.memo(function TurnRow(props: TurnRowProps): React.ReactEle
    * row wraps when a narrow dock cannot fit them on one line).
    */
   const clusterMix = React.useMemo(() => {
-    const counts = new Map<ToolIconKind | 'context', number>()
+    const counts = new Map<ToolIconKind | 'context' | 'compaction', number>()
     for (const item of items) {
       // v0.10.48: injections are counted beside the tool clusters, with the same
       // inbox glyph their rows draw — the head then accounts for every row.
       if (item.kind === 'context') {
         counts.set('context', (counts.get('context') ?? 0) + 1)
+        continue
+      }
+      // v0.12.18: a compaction checkpoint is a row too — count it with the fold
+      // glyph its row draws so the head ledger covers every visible row.
+      if (item.kind === 'compaction') {
+        counts.set('compaction', (counts.get('compaction') ?? 0) + 1)
         continue
       }
       if (item.kind !== 'tool') continue
@@ -1080,11 +1115,15 @@ const TurnRow = React.memo(function TurnRow(props: TurnRowProps): React.ReactEle
                 {clusterMix.map((entry) => (
                   <i
                     key={entry.kind}
-                    className={`ttl-mixItem ttl-ink-${entry.kind === 'context' ? 'teal' : inkOf(entry.kind)}`}
+                    className={`ttl-mixItem ttl-ink-${entry.kind === 'context' || entry.kind === 'compaction' ? 'teal' : inkOf(entry.kind)}`}
                     data-cluster={entry.kind}
-                    title={`${entry.kind === 'context' ? ui.injectLabel : clusterLabel(entry.kind, lang)} ${entry.count}`}
+                    title={entry.kind === 'compaction'
+                      ? compactionTitle(ui, entry.count, turn.compactionTokens, turn.compactionMs)
+                      : `${entry.kind === 'context' ? ui.injectLabel : clusterLabel(entry.kind, lang)} ${entry.count}`}
                   >
-                    {entry.kind === 'context' ? contextIcon() : <ToolIcon kind={entry.kind} />}
+                    {entry.kind === 'context'
+                      ? contextIcon()
+                      : entry.kind === 'compaction' ? compactionIcon() : <ToolIcon kind={entry.kind} />}
                     <MixCount count={entry.count} />
                   </i>
                 ))}
@@ -1246,7 +1285,7 @@ export function TrailTab(props: TrailTabProps): React.ReactElement | null {
   // ── Derived: filtered turns ────────────────────────────────────────────
   // `inject` is its own row filter, not a tool-family filter: it keeps the
   // context items visible instead of hiding them with the message rows.
-  const isToolFilter = filter !== 'all' && filter !== 'failed' && filter !== 'inject'
+  const isToolFilter = filter !== 'all' && filter !== 'failed' && filter !== 'inject' && filter !== 'compact'
   const searchActive = query.trim().length > 0
 
   const visibleTurns = React.useMemo(() => {
@@ -1256,6 +1295,9 @@ export function TrailTab(props: TrailTabProps): React.ReactElement | null {
     if (filter === 'failed' && !searchActive) return turns
     if (filter === 'inject') {
       return turns.filter((turn) => turn.items.some((item) => item.kind === 'context'))
+    }
+    if (filter === 'compact') {
+      return turns.filter((turn) => turn.items.some((item) => item.kind === 'compaction'))
     }
     return turns.filter((turn) => stepsOf(turn).some((step) => stepMatches(step, filter, query)))
   }, [turns, filter, query, searchActive])
@@ -1267,6 +1309,13 @@ export function TrailTab(props: TrailTabProps): React.ReactElement | null {
       let count = 0
       for (const turn of visibleTurns) {
         for (const item of turn.items) if (item.kind === 'context') count += 1
+      }
+      return count
+    }
+    if (filter === 'compact') {
+      let count = 0
+      for (const turn of visibleTurns) {
+        for (const item of turn.items) if (item.kind === 'compaction') count += 1
       }
       return count
     }
@@ -1311,13 +1360,17 @@ export function TrailTab(props: TrailTabProps): React.ReactElement | null {
    * hid whole clusters (subagent / present / web …) inside 「其他」.
    */
   const overview = React.useMemo(() => {
-    type MixKind = ToolIconKind | 'context' | 'alert'
+    type MixKind = ToolIconKind | 'context' | 'compaction' | 'alert'
     const counts = new Map<MixKind, number>()
     for (const tool of stats.tools) {
       const kind = toolIconKind(tool.name)
       counts.set(kind, (counts.get(kind) ?? 0) + tool.count)
     }
     if (injectionCount > 0) counts.set('context', injectionCount)
+    // v0.12.18: compactions are rows in the trail, so the summary ledger counts
+    // them beside clusters / injections (the global counter follows the EVENTS,
+    // exactly like DSH's totals.compactions).
+    if (stats.compactions > 0) counts.set('compaction', stats.compactions)
     const mix = [...counts.entries()]
       .sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0]))
       .map(([kind, count]) => ({ kind, count }))
@@ -1840,27 +1893,38 @@ export function TrailTab(props: TrailTabProps): React.ReactElement | null {
    * into 「其他」, while a per-cluster row accounts for every step 1:1.
    * `全部` stays a text chip because it is the total, not a cluster.
    */
-  const mixChip = (kind: ToolIconKind | 'context' | 'alert', count: number): React.ReactElement => {
+  const mixChip = (kind: ToolIconKind | 'context' | 'compaction' | 'alert', count: number): React.ReactElement => {
     const value = kind === 'alert'
       ? 'failed'
-      : kind === 'context' ? 'inject' : `${CLUSTER_FILTER_PREFIX}${kind}`
+      : kind === 'context'
+        ? 'inject'
+        : kind === 'compaction' ? 'compact' : `${CLUSTER_FILTER_PREFIX}${kind}`
     const selected = filter === value
-    const label = kind === 'context' ? ui.injectLabel : clusterLabel(kind, lang)
+    const label = kind === 'context'
+      ? ui.injectLabel
+      : kind === 'compaction' ? ui.compactionStat(count) : clusterLabel(kind, lang)
+    // The compaction chip's tooltip carries the two numbers that do not fit on
+    // the row: shadowed tokens and the start→summary wall time.
+    const title = kind === 'compaction'
+      ? compactionTitle(ui, count, stats.compactionTokens, stats.compactionMs)
+      : `${label} ${count}`
     return (
       <button
         key={kind}
         type="button"
         className={`ttl-chip ttl-mixChip${selected ? ' ttl-chipSelected' : ''}`}
         aria-pressed={selected}
-        aria-label={`${label} ${count}`}
-        title={`${label} ${count}`}
+        aria-label={title}
+        title={title}
         data-testid={`ttl-chip-${clusterSlug(kind)}`}
         data-summary-kind={kind}
         onClick={() => { setFilter((current) => (current === value ? 'all' : value)) }}
       >
         {/* Ink lives on the inner run: a chip hover must not wash the glyphs. */}
-        <span className={`ttl-mixItem ttl-ink-${kind === 'context' ? 'teal' : inkOf(kind)}`} aria-hidden="true">
-          {kind === 'context' ? contextIcon() : <ToolIcon kind={kind} />}
+        <span className={`ttl-mixItem ttl-ink-${kind === 'context' || kind === 'compaction' ? 'teal' : inkOf(kind)}`} aria-hidden="true">
+          {kind === 'context'
+            ? contextIcon()
+            : kind === 'compaction' ? compactionIcon() : <ToolIcon kind={kind} />}
           <MixCount count={count} />
         </span>
       </button>
@@ -1893,6 +1957,15 @@ export function TrailTab(props: TrailTabProps): React.ReactElement | null {
             <span className="ttl-summaryToggleLabel">{allExpanded ? ui.collapseAll : ui.expandAll}</span>
           </button>
           <span className="ttl-summarySpacer" />
+          {stats.compactions > 0 && stats.compactionTokens > 0
+            ? (
+              <span
+                className="ttl-summarySaved"
+                data-testid="ttl-summary-saved"
+                title={compactionTitle(ui, stats.compactions, stats.compactionTokens, stats.compactionMs)}
+              >{`−${formatTokenCount(stats.compactionTokens)} tokens`}</span>
+            )
+            : null}
           {overview.durationMs !== undefined
             ? <span className="ttl-summaryDur" title={ui.totalDuration}>{formatDuration(overview.durationMs)}</span>
             : null}
@@ -1903,7 +1976,7 @@ export function TrailTab(props: TrailTabProps): React.ReactElement | null {
               {overview.segments.map((entry) => (
                 <i
                   key={entry.kind}
-                  className={`ttl-distSeg ttl-ink-${entry.kind === 'context' ? 'teal' : inkOf(entry.kind)}`}
+                  className={`ttl-distSeg ttl-ink-${entry.kind === 'context' || entry.kind === 'compaction' ? 'teal' : inkOf(entry.kind)}`}
                   style={{ width: `${(entry.count / overview.total) * 100}%` }}
                 />
               ))}

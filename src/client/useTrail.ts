@@ -165,7 +165,7 @@ export function fetchTrailEvents(sessionId: string, request: TrailPageRequest = 
 }
 
 const EMPTY: TrailTurn[] = []
-const EMPTY_STATS: TrailStats = { total: 0, failed: 0, tools: [] }
+const EMPTY_STATS: TrailStats = { total: 0, failed: 0, tools: [], compactions: 0, compactionTokens: 0, compactionMs: 0 }
 
 /** Fold one contiguous ascending event window from scratch. */
 function foldWindow(events: readonly SessionEventLike[]): TrailFolder {

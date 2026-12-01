@@ -34,10 +34,12 @@ afterEach(() => {
 interface Ev {
   type: string
   seq: number
+  time?: number
   data?: Record<string, unknown>
 }
 
 const ev = (type: string, seq: number, data: Record<string, unknown> = {}): Ev => ({ type, seq, data })
+const timed = (type: string, seq: number, time: number, data: Record<string, unknown> = {}): Ev => ({ type, seq, time, data })
 const user = (seq: number, content: string): Ev => ev('user/message', seq, {
   content,
   message: { source: { kind: 'user' } },
@@ -1923,6 +1925,87 @@ describe('TrailTab', () => {
     expect(preview.textContent).toBe('Primary Request and Intent fold the native shell ball unify the rows')
     // The tooltip keeps the verbatim folded preview.
     expect(row.getAttribute('title')).toContain('## Primary Request and Intent')
+  })
+
+  it('the turn head and the summary count compactions with their savings (v0.12.18)', async () => {
+    renderTab([
+      user(1, 'go'),
+      turnStart(2, 1),
+      assistant(3, 'first turn'),
+      turnEnd(4, 1),
+      // The compacted turn is the latest one, so its body is open by default.
+      user(5, 'next'),
+      turnStart(6, 2),
+      ev('user/message', 7, {
+        content: [{ type: 'text', text: 'Time sampled while preparing turn 2' }],
+        source: { kind: 'time-context', form: 'snapshot', sections: [{ name: 'time-context', text: 'Time sampled while preparing turn 2' }] },
+      }),
+      timed('compaction/start', 8, 1_000, { compactionId: 'cp1', turn: 2 }),
+      timed('compaction/summary', 9, 3_600, {
+        compactionId: 'cp1',
+        summary: [{ type: 'text', text: '## Primary Request\n- fold the earlier context' }],
+        shadowedTokenCount: 473_332,
+      }),
+      timed('compaction/end', 10, 3_601, { compactionId: 'cp1', turn: 2 }),
+      toolCall(11, 'bash', 'ls'),
+      turnEnd(12, 2),
+    ])
+    const cards = await readyTurns(2)
+    // Turn head: the compact checkpoint is counted beside the other clusters,
+    // with the fold glyph and the savings + wall time in the hover title.
+    const compactBadge = cards[1].querySelector('[data-cluster="compaction"]')
+    expect(compactBadge).toBeTruthy()
+    expect(compactBadge?.querySelector('.ttl-mixCount text')?.textContent).toBe('1')
+    expect(compactBadge?.getAttribute('title')).toContain('saved 473,332 tokens')
+    expect(compactBadge?.getAttribute('title')).toContain('2.6s')
+    // A turn without a compaction carries no compact chip (existing empty rule).
+    expect(cards[0].querySelector('[data-cluster="compaction"]')).toBeNull()
+    // Summary: one compact chip + the savings run on the count line.
+    const chip = screen.getByTestId('ttl-chip-compact')
+    expect(chip.querySelector('.ttl-mixCount text')?.textContent).toBe('1')
+    expect(chip.getAttribute('title')).toContain('saved 473,332 tokens')
+    expect(screen.getByTestId('ttl-summary-saved').textContent).toBe('\u2212473K tokens')
+  })
+
+  it('the compact summary chip filters the body to compaction rows (v0.12.18)', async () => {
+    renderTab([
+      user(1, 'go'),
+      turnStart(2, 1),
+      ev('user/message', 3, {
+        content: [{ type: 'text', text: 'Time sampled while preparing turn 1' }],
+        source: { kind: 'time-context', form: 'snapshot', sections: [{ name: 'time-context', text: 'Time sampled while preparing turn 1' }] },
+      }),
+      timed('compaction/start', 4, 1_000, { compactionId: 'cp1', turn: 1 }),
+      timed('compaction/summary', 5, 3_600, {
+        compactionId: 'cp1',
+        summary: [{ type: 'text', text: '## Primary Request\n- fold the earlier context' }],
+        shadowedTokenCount: 1_500,
+      }),
+      timed('compaction/end', 6, 3_601, { compactionId: 'cp1', turn: 1 }),
+      toolCall(7, 'bash', 'ls'),
+      turnEnd(8, 1),
+    ])
+    await screen.findByTestId('ttl-item-compaction')
+    expect(screen.getByTestId('ttl-item-context')).toBeTruthy()
+    expect(screen.getByTestId('ttl-step')).toBeTruthy()
+    const chip = screen.getByTestId('ttl-chip-compact')
+    fireEvent.click(chip)
+    // Same contract as the inject chip: tool / context rows disappear, the
+    // compact row (and its turn) stays.
+    expect(screen.getByTestId('ttl-item-compaction')).toBeTruthy()
+    expect(screen.queryByTestId('ttl-item-context')).toBeNull()
+    expect(screen.queryByTestId('ttl-step')).toBeNull()
+    fireEvent.click(chip)
+    expect(await screen.findByTestId('ttl-item-context')).toBeTruthy()
+    expect(screen.getByTestId('ttl-step')).toBeTruthy()
+  })
+
+  it('a session without compactions shows no compact badge or summary run (v0.12.18)', async () => {
+    renderTab(oneTurn())
+    await readyTurns(1)
+    expect(document.querySelector('[data-cluster="compaction"]')).toBeNull()
+    expect(screen.queryByTestId('ttl-chip-compact')).toBeNull()
+    expect(screen.queryByTestId('ttl-summary-saved')).toBeNull()
   })
 
   it('the MCP cluster draws the official MCP mark (v0.10.55)', async () => {
