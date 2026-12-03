@@ -140,11 +140,13 @@ describe('route behavior', () => {
     const readSession = ctx.sessionQuery.readSession as ReturnType<typeof vi.fn>
     const listEvents = ctx.sessionQuery.listEvents as ReturnType<typeof vi.fn>
     expect(readSession).toHaveBeenCalledTimes(1)
-    // Second request within the probe TTL reuses the cached lastSeq: neither
-    // the probe (a whole-log read + clone inside sessionQuery) nor the log
-    // is touched again.
+    // A cold cache MISS reads the log ONCE: readSession already yields the
+    // authoritative last seq, so the whole-log listEvents probe is skipped.
+    expect(listEvents).not.toHaveBeenCalled()
+    // Second request within the probe TTL reuses the cached window: neither
+    // the probe nor the log is touched again.
     await run(ctx, fakeReq({ body }))
-    expect(listEvents).toHaveBeenCalledTimes(1)
+    expect(listEvents).not.toHaveBeenCalled()
     expect(readSession).toHaveBeenCalledTimes(1)
   })
 
@@ -158,13 +160,13 @@ describe('route behavior', () => {
       await run(ctx, fakeReq({ body }))
       await run(ctx, fakeReq({ body }))
       const listEvents = ctx.sessionQuery.listEvents as ReturnType<typeof vi.fn>
-      expect(listEvents).toHaveBeenCalledTimes(1)
+      expect(listEvents).not.toHaveBeenCalled()
       expect((ctx.sessionQuery.readSession as ReturnType<typeof vi.fn>).mock.calls.length).toBe(1)
       // Past the TTL the next request pays one fresh probe — and still hits
       // the events cache (no readSession) because lastSeq did not move.
       vi.setSystemTime(PROBE_TTL_MS + 1)
       await run(ctx, fakeReq({ body }))
-      expect(listEvents).toHaveBeenCalledTimes(2)
+      expect(listEvents).toHaveBeenCalledTimes(1)
       expect((ctx.sessionQuery.readSession as ReturnType<typeof vi.fn>).mock.calls.length).toBe(1)
     } finally {
       vi.useRealTimers()

@@ -212,6 +212,8 @@ interface UiStrings {
   collapseAll: string
   more: string
   reading: string
+  /** Header count while the first read is still in flight (v0.12.19). */
+  loadingCount: string
   emptyTitle: string
   emptyDesc: string
   refresh: string
@@ -270,6 +272,7 @@ const ZH_UI: UiStrings = {
   collapseAll: '全部收起',
   more: '更多',
   reading: '正在读取事件流…',
+  loadingCount: '正在读取…',
   emptyTitle: '还没有可折叠的步骤',
   emptyDesc: '发送一条消息后，轨迹会自动出现在这里',
   refresh: '刷新',
@@ -313,6 +316,7 @@ const EN_UI: UiStrings = {
   collapseAll: 'Collapse all',
   more: 'More',
   reading: 'Reading the event stream…',
+  loadingCount: 'Reading…',
   emptyTitle: 'No foldable steps yet',
   emptyDesc: 'Steps will appear here after you send a message',
   refresh: 'Refresh',
@@ -1824,14 +1828,20 @@ export function TrailTab(props: TrailTabProps): React.ReactElement | null {
     </button>
   )
 
+  // `idle` only belongs to a panel without a session; a real session whose
+  // first read has not settled yet is loading, never the true-empty state.
+  const awaitingFirstRead = status === 'loading' || (status === 'idle' && sessionId.length > 0)
+
   const header = (
     <header className="ttl-header">
       <span className="ttl-brandIcon" aria-hidden="true">{brandIcon()}</span>
       <h2 className="ttl-title">{t(lang, 'tabTitle') as string}</h2>
-      <span className="ttl-count" data-testid="ttl-count">
-        {hasOlder
-          ? ui.partialCount(turns.length, stats.total)
-          : `${(t(lang, 'turnsCount') as (n: number) => string)(turns.length)} · ${ui.stepCount(stats.total)}`}
+      <span className="ttl-count" data-testid="ttl-count" aria-busy={awaitingFirstRead || undefined}>
+        {turns.length === 0 && awaitingFirstRead
+          ? ui.loadingCount
+          : hasOlder
+            ? ui.partialCount(turns.length, stats.total)
+            : `${(t(lang, 'turnsCount') as (n: number) => string)(turns.length)} · ${ui.stepCount(stats.total)}`}
       </span>
       <span className="ttl-headerSpacer" />
       <button
@@ -1993,7 +2003,7 @@ export function TrailTab(props: TrailTabProps): React.ReactElement | null {
     : null
 
   let body: React.ReactElement
-  if (turns.length === 0 && status === 'loading') {
+  if (turns.length === 0 && awaitingFirstRead) {
     body = (
       <div className="ttl-skeleton" data-testid="ttl-status" role="status" aria-live="polite">
         {[0, 1, 2].map((index) => (
@@ -2010,6 +2020,12 @@ export function TrailTab(props: TrailTabProps): React.ReactElement | null {
         <div className="ttl-skeletonFoot">
           <span className="ttl-spin">{spinnerIcon()}</span>
           {ui.reading}
+          <button
+            type="button"
+            className="ttl-chip ttl-skeletonRetry"
+            data-testid="ttl-retry-loading"
+            onClick={refresh}
+          >{ui.refresh}</button>
         </div>
       </div>
     )

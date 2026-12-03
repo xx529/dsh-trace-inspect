@@ -255,7 +255,9 @@ describe('TrailTab', () => {
 
   it('renders turn rows, the header count, and step numbers after load', async () => {
     renderTab(twoTurns())
-    expect(screen.getByTestId('ttl-count').textContent).toContain('0 turn')
+    // The first read is in flight: the header must say so instead of claiming
+    // an empty session (v0.12.19).
+    expect(screen.getByTestId('ttl-count').textContent).toBe('Reading…')
     const cards = await readyTurns(2)
     expect(cards).toHaveLength(2)
     // v0.9 header line: `N 轮 · M 步` (2 turns, 3 folded steps incl. the error row).
@@ -2590,5 +2592,183 @@ describe('TrailTab — session window source (v0.12.1)', () => {
     })
     await waitFor(() => { expect(screen.getAllByTestId('ttl-turn')).toHaveLength(2) })
     expect(screen.getAllByTestId('ttl-turn-tag').map((el) => el.textContent)).toEqual(['#1', '#2'])
+  })
+})
+
+// ── v0.12.19 — loading vs true empty ─────────────────────────────────────
+//
+// The panel used to start in `idle`, which the renderer maps to the
+// true-empty state: every fresh mount painted 「还没有可折叠的步骤」 before
+// the first read, and a session that was `open` but had not published its
+// window yet kept that false empty (potentially for seconds while the
+// conversation loaded). These lock the three-way distinction instead.
+describe('TrailTab — first-read loading state (v0.12.19)', () => {
+  const turnAt = (turn: number, base: number): Ev[] => [
+    user(base, `q${turn}`),
+    turnStart(base + 1, turn),
+    assistant(base + 2, `a${turn}`),
+    turnEnd(base + 3, turn),
+  ]
+  const entry = (event: Ev): { type: 'event'; event: Ev } => ({ type: 'event', event })
+
+  interface WindowHarness {
+    feed: { subscribe(listener: () => void): () => void; getSnapshot(): unknown }
+    session: { subscribe(listener: () => void): () => void; getSnapshot(): unknown; loadOlder(): Promise<void> }
+    apply(next: { entries: Ev[]; hasMore: boolean }, change: { kind: string; entries: Ev[] }): void
+    sessions: { binding(): { session: unknown; eventSource: unknown } }
+  }
+
+  const makeWindow = (initial: Ev[], hasMore = false): WindowHarness => {
+    const feedListeners = new Set<() => void>()
+    const sessionListeners = new Set<() => void>()
+    const state = {
+      entries: initial.map(entry),
+      hasMore,
+      revision: 0,
+      change: { kind: 'replace', entries: initial.map(entry) },
+    }
+    const sessionState = { hasMore, loadingOlder: false, openState: 'open' }
+    const feed = {
+      subscribe: (listener: () => void) => { feedListeners.add(listener); return () => { feedListeners.delete(listener) } },
+      getSnapshot: () => state,
+    }
+    const session = {
+      subscribe: (listener: () => void) => { sessionListeners.add(listener); return () => { sessionListeners.delete(listener) } },
+      getSnapshot: () => sessionState,
+      loadOlder: async (): Promise<void> => {},
+    }
+    const apply = (next: { entries: Ev[]; hasMore: boolean }, change: { kind: string; entries: Ev[] }): void => {
+      state.entries = next.entries.map(entry)
+      state.hasMore = next.hasMore
+      state.revision += 1
+      state.change = { kind: change.kind, entries: change.entries.map(entry) }
+      for (const listener of feedListeners) listener()
+      for (const listener of sessionListeners) listener()
+    }
+    return { feed, session, apply, sessions: { binding: () => ({ session, eventSource: feed }) } }
+  }
+
+  const renderWith = (
+    sessionId: string,
+    sessions: { binding(id: string): { session?: unknown; eventSource?: unknown } | undefined } | undefined,
+    fetchEventsOverride: (sessionId: string, request: unknown) =>
+      Promise<{ events: SessionEventLike[]; hasOlder?: boolean; hasMore?: boolean }>,
+  ): void => {
+    render(
+      <TrailTab
+        ctx={{ get: (name: string) => (name === 'sessions' ? sessions : undefined) }}
+        scope={{ sessionId }}
+        visible
+        tab={{ id: 'trace-inspect' }}
+        fetchEventsOverride={fetchEventsOverride}
+      />,
+    )
+  }
+
+  it('never paints the true-empty state while an open session has not published its window', async () => {
+    // openState is already `open`, yet the feed still carries its revision-0
+    // placeholder (empty). The old code saw `open` and declared ready+empty.
+    const harness = makeWindow([])
+    renderWith('s1', harness.sessions, async () => ({ events: [] }))
+
+    expect(screen.getByTestId('ttl-status')).toBeTruthy()
+    expect(screen.queryByTestId('ttl-empty')).toBeNull()
+    expect(screen.getByTestId('ttl-count').textContent).toBe('Reading…')
+
+    const windowEntries = [...turnAt(1, 1), ...turnAt(2, 5)]
+    act(() => { harness.apply({ entries: windowEntries, hasMore: false }, { kind: 'replace', entries: windowEntries }) })
+    await waitFor(() => { expect(screen.getAllByTestId('ttl-turn')).toHaveLength(2) })
+    expect(screen.queryByTestId('ttl-status')).toBeNull()
+  })
+
+  it('keeps the skeleton (with a manual retry) while the first route load is in flight', async () => {
+    let release: ((page: { events: SessionEventLike[] }) => void) | null = null
+    const fetchEvents = (): Promise<{ events: SessionEventLike[] }> => new Promise((resolve) => { release = resolve })
+    renderWith('s1', undefined, fetchEvents)
+
+    const skeleton = screen.getByTestId('ttl-status')
+    expect(skeleton.textContent).toContain('Reading the event stream')
+    expect(screen.getByTestId('ttl-retry-loading').textContent).toBe('Refresh')
+    expect(screen.queryByTestId('ttl-empty')).toBeNull()
+    expect(screen.getByTestId('ttl-count').textContent).toBe('Reading…')
+
+    await act(async () => { release?.({ events: turnAt(1, 1) as SessionEventLike[] }) })
+    await waitFor(() => { expect(screen.getAllByTestId('ttl-turn')).toHaveLength(1) })
+  })
+
+  it('lets a manual refresh supersede a stalled first load', async () => {
+    const requests: unknown[] = []
+    const fetchEvents = (_sid: string, request: unknown): Promise<{ events: SessionEventLike[] }> => {
+      requests.push(request)
+      if (requests.length === 1) return new Promise(() => {})
+      return Promise.resolve({ events: turnAt(1, 1) as SessionEventLike[] })
+    }
+    renderWith('s1', undefined, fetchEvents)
+
+    expect(screen.getByTestId('ttl-status')).toBeTruthy()
+    fireEvent.click(screen.getByTestId('ttl-retry-loading'))
+    await waitFor(() => { expect(requests.length).toBe(2) })
+    await waitFor(() => { expect(screen.getAllByTestId('ttl-turn')).toHaveLength(1) })
+  })
+
+  it('re-resolves a late session binding on refresh and switches to the window path', async () => {
+    const windowEntries = [...turnAt(1, 1), ...turnAt(2, 5)]
+    const harness = makeWindow(windowEntries)
+    const routeOnly = {
+      subscribe: () => () => {},
+      getSnapshot: () => ({ openState: 'open' }),
+    }
+    let late = false
+    const sessions = {
+      binding: () => (late
+        ? { session: harness.session, eventSource: harness.feed }
+        : { session: routeOnly }),
+    }
+    const fetchEvents = vi.fn(async () => ({ events: [] as SessionEventLike[] }))
+    renderWith('s1', sessions, fetchEvents)
+
+    // Route path settles on an authoritative empty page: the true-empty state
+    // (with its Refresh control) is correct here.
+    const empty = await screen.findByTestId('ttl-empty')
+
+    late = true
+    fireEvent.click(within(empty).getByTestId('ttl-refresh'))
+    await waitFor(() => { expect(screen.getAllByTestId('ttl-turn')).toHaveLength(2) })
+    // The late binding is preferred over a second whole-log route read.
+    expect(fetchEvents).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows loading immediately on a session switch and never reuses the old window', async () => {
+    const first = makeWindow([...turnAt(1, 1)])
+    const second = makeWindow([])
+    const sessions = {
+      binding: (id: string) => (id === 's1' ? first.sessions.binding() : second.sessions.binding()),
+    }
+    const fetchEvents = vi.fn(async () => ({ events: [] as SessionEventLike[] }))
+    const element = (sessionId: string): React.ReactElement => (
+      <TrailTab
+        ctx={{ get: (name: string) => (name === 'sessions' ? sessions : undefined) }}
+        scope={{ sessionId }}
+        visible
+        tab={{ id: 'trace-inspect' }}
+        fetchEventsOverride={fetchEvents}
+      />
+    )
+    const view = render(element('s1'))
+    await waitFor(() => { expect(screen.getAllByTestId('ttl-turn')).toHaveLength(1) })
+
+    view.rerender(element('s2'))
+    // The previous session's window must not be folded into this panel: s2's
+    // first page has not arrived, so this is loading, never empty and never
+    // s1's card.
+    expect(screen.queryByTestId('ttl-empty')).toBeNull()
+    expect(screen.getByTestId('ttl-status')).toBeTruthy()
+    expect(screen.queryAllByTestId('ttl-turn')).toHaveLength(0)
+
+    const windowEntries = [...turnAt(1, 1), ...turnAt(2, 5)]
+    act(() => { second.apply({ entries: windowEntries, hasMore: false }, { kind: 'replace', entries: windowEntries }) })
+    await waitFor(() => { expect(screen.getAllByTestId('ttl-turn')).toHaveLength(2) })
+    expect(screen.getAllByTestId('ttl-turn-tag').map((el) => el.textContent)).toEqual(['#1', '#2'])
+    expect(fetchEvents).not.toHaveBeenCalled()
   })
 })

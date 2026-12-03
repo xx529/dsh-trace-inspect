@@ -1540,6 +1540,7 @@ export const trailCss = `
   font-size: 10.5px;
 }
 @keyframes ttl-pulse { 0%, 100% { opacity: 0.55; } 50% { opacity: 1; } }
+.ttl-skeletonRetry { margin-left: auto; }
 .ttl-empty {
   display: flex;
   flex-direction: column;

@@ -395,38 +395,48 @@ export function apply(ctx: HostCtx): void {
           return
         }
 
-        // Persisted path. The listEvents probe costs a whole-log read +
-        // per-event structuredClone inside sessionQuery, so its result is
-        // cached behind PROBE_TTL_MS: a multi-page drain (each page = one
-        // request) probes once instead of once per page.
+        // Persisted path. BOTH sessionQuery reads are whole-log work
+        // (listEvents clones every event, readSession decodes and clones the
+        // log), so a cache MISS must not pay for the probe on top of the read
+        // that follows: the readSession result itself carries the
+        // authoritative last seq. The probe is only used to decide whether an
+        // EXISTING entry grew; its result is reused across a multi-page drain
+        // behind PROBE_TTL_MS.
         const cached = trailCache.get(sessionId)
+        const now = Date.now()
+        let base: SessionEventLike[] | undefined
         let lastSeq = -1
-        let probedAt = 0
-        if (cached !== undefined && Date.now() - cached.probedAt < PROBE_TTL_MS) {
-          // Fresh probe reuse: trust the cached lastSeq, skip the round-trip.
+        let probedAt = now
+        if (cached !== undefined && now - cached.probedAt < PROBE_TTL_MS) {
+          // Fresh probe reuse: trust the cached lastSeq, skip both reads.
+          base = cached.events
           lastSeq = cached.lastSeq
           probedAt = cached.probedAt
-        } else {
+          // LRU touch: re-insert at the fresh end.
+          trailCache.delete(sessionId)
+          trailCache.set(sessionId, cached)
+        } else if (cached !== undefined) {
           try {
             const records = await ctx.sessionQuery.listEvents(sessionId)
             const last = records[records.length - 1]
             lastSeq = last !== undefined && typeof last.seq === 'number' ? last.seq : -1
-            probedAt = Date.now()
           } catch {
             lastSeq = -1
-            probedAt = Date.now()
+          }
+          probedAt = Date.now()
+          if (lastSeq >= 0 && cached.lastSeq === lastSeq) {
+            base = cached.events
+            cached.probedAt = probedAt
+            trailCache.delete(sessionId)
+            trailCache.set(sessionId, cached)
           }
         }
-        let base: SessionEventLike[]
-        if (cached !== undefined && lastSeq >= 0 && cached.lastSeq === lastSeq) {
-          base = cached.events
-          if (probedAt > cached.probedAt) cached.probedAt = probedAt
-          // LRU touch: re-insert at the fresh end.
-          trailCache.delete(sessionId)
-          trailCache.set(sessionId, cached)
-        } else {
+        if (base === undefined) {
           const snapshot = await ctx.sessionQuery.readSession(sessionId)
           const raw = Array.isArray(snapshot.events) ? snapshot.events : []
+          const last = raw[raw.length - 1]
+          lastSeq = last !== undefined && typeof last.seq === 'number' ? last.seq : -1
+          probedAt = Date.now()
           // Project once, accumulating wire bytes per event in the same pass —
           // no separate whole-log JSON.stringify just for the byte budget.
           let bytes = 0

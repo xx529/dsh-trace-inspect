@@ -271,7 +271,12 @@ export function useTrail(
 ): TrailState {
   const [turns, setTurns] = React.useState<TrailTurn[]>(EMPTY)
   const [stats, setStats] = React.useState<TrailStats>(EMPTY_STATS)
-  const [status, setStatus] = React.useState<TrailStatus>('idle')
+  // A real session starts in `loading`, NOT `idle`: the renderer maps
+  // anything that is not loading/error to the true-empty state, so an idle
+  // first paint used to flash 「还没有可折叠的步骤」 before the effect that
+  // starts the read could run (and could hold that frame while the main
+  // thread was busy loading the conversation).
+  const [status, setStatus] = React.useState<TrailStatus>(sessionId.length > 0 ? 'loading' : 'idle')
   const [error, setError] = React.useState<string | null>(null)
   const [hasOlder, setHasOlder] = React.useState(false)
   const [loadingOlder, setLoadingOlder] = React.useState(false)
@@ -295,6 +300,13 @@ export function useTrail(
   const sessionHasMoreRef = React.useRef(false)
   /** Window path: turn number of the window's first `turn/start`, when known. */
   const windowFirstTurnRef = React.useRef<number | null>(null)
+  /**
+   * Window path: a real window snapshot has been applied. The feed publishes
+   * an empty revision-0 snapshot before the session opens; treating that as
+   * "ready" would show the true-empty state while the opening page is still
+   * in flight. `ready` is only allowed once a snapshot is authoritative.
+   */
+  const windowReadyRef = React.useRef(false)
   const initializingRef = React.useRef(false)
   const pendingRefreshRef = React.useRef(false)
   const sessionIdRef = React.useRef(sessionId)
@@ -427,7 +439,15 @@ export function useTrail(
       rebuildWindow(windowEventsOf(snapshot.entries))
     }
     syncHasOlder()
-    if (windowEventsRef.current.length > 0) {
+    // The opening page always bumps `revision` past 0 (a genuinely empty
+    // session publishes revision 1 with its seed events); revision 0 is the
+    // feed's pre-open placeholder and proves nothing yet. Legacy transports
+    // without `revision` remain accepted when they deliver entries.
+    const authoritative = snapshot.revision === undefined
+      || snapshot.revision > 0
+      || windowEventsRef.current.length > 0
+    if (authoritative) {
+      windowReadyRef.current = true
       setError(null)
       setStatus('ready')
     }
@@ -448,8 +468,17 @@ export function useTrail(
       setStatus('error')
       return
     }
+    if (snapshot.openState === 'loading' && !windowReadyRef.current) {
+      // Before the first window lands there is nothing to show but loading.
+      setStatus((current) => (current === 'error' ? current : 'loading'))
+      return
+    }
     if (snapshot.openState === 'open') {
-      setStatus((current) => (current === 'error' ? current : 'ready'))
+      // `open` states the stream is connected; the first page is published
+      // synchronously before it (so the feed is authoritative). Only claim
+      // ready once a real window was applied — otherwise leave loading.
+      if (windowReadyRef.current) setStatus((current) => (current === 'error' ? current : 'ready'))
+      else setStatus((current) => (current === 'error' ? current : 'loading'))
     }
   }, [syncHasOlder])
 
@@ -536,6 +565,8 @@ export function useTrail(
   const loadInitialRoute = React.useCallback(async (): Promise<void> => {
     const generation = ++requestGen.current
     const sid = sessionIdRef.current
+    setStatus('loading')
+    setError(null)
     initializingRef.current = true
     pendingRefreshRef.current = false
     try {
@@ -581,11 +612,22 @@ export function useTrail(
     }
   }, [drainForward, publish])
 
-  /** Route path: forward refresh (the live tail / next run page). */
-  const refreshRoute = React.useCallback((): void => {
+  /**
+   * Route path: forward refresh (the live tail / next run page).
+   *
+   * `force` is the manual path: a user refresh must be able to retry a first
+   * load that is stuck (a parked subscription refresh, by contrast, waits for
+   * the in-flight open — it is a burst, not a retry). Superseding bumps the
+   * generation, so the old request can no longer publish.
+   */
+  const refreshRoute = React.useCallback((force = false): void => {
     if (initializingRef.current) {
-      pendingRefreshRef.current = true
-      return
+      if (!force) {
+        pendingRefreshRef.current = true
+        return
+      }
+      pendingRefreshRef.current = false
+      initializingRef.current = false
     }
     if (folderRef.current === null) {
       void loadInitialRoute()
@@ -676,7 +718,9 @@ export function useTrail(
     const session = sessionRef.current
     const snapshot = session?.getSnapshot?.()
     if (snapshot !== null && snapshot !== undefined) {
-      if (snapshot.openState === 'cold' && typeof session?.open === 'function') {
+      // `open()` is idempotent; retrying a cold / errored / superseded open
+      // is exactly what the refresh button must do.
+      if (snapshot.openState !== 'open' && typeof session?.open === 'function') {
         void session.open().catch(() => {})
       }
       applySessionSnapshot(snapshot)
@@ -685,6 +729,35 @@ export function useTrail(
     if (feed !== undefined) applyWindowSnapshot(feed.getSnapshot())
   }, [applySessionSnapshot, applyWindowSnapshot])
 
+  /**
+   * Re-resolve the session binding once. The activation effect polls it for
+   * 3s when the tab first shows; a conversation that retains the session
+   * later leaves the panel on the slow route for the tab's lifetime. A
+   * manual refresh retries this so the cheap in-memory window path wins
+   * without closing and reopening the tab.
+   */
+  const retryBinding = React.useCallback((): boolean => {
+    if (sessionsService === undefined) return false
+    let next: ReturnType<SessionsServiceLike['binding']>
+    try {
+      next = sessionsService.binding(sessionIdRef.current)
+    } catch {
+      return false
+    }
+    // Only a FULL window face is worth switching for: a session without its
+    // event feed (or without `loadOlder`) is served by the route anyway, and
+    // re-setting an equal binding would not re-run the activation effect.
+    if (
+      next === undefined
+      || next.session === undefined
+      || next.eventSource === undefined
+      || typeof next.session.loadOlder !== 'function'
+    ) return false
+    setBinding(next)
+    setBindingResolved(true)
+    return true
+  }, [sessionsService])
+
   /** Load-earlier dispatch: the session loader when bound, else the route. */
   const loadOlder = React.useCallback((): boolean => (
     windowModeRef.current ? loadOlderWindow() : loadOlderRoute()
@@ -692,12 +765,21 @@ export function useTrail(
 
   /** Refresh dispatch: the window re-read when bound, else the route pull. */
   const refresh = React.useCallback((): void => {
+    // Immediate feedback for both paths: a skeleton when nothing is shown
+    // yet, a 'syncing' status bar when the list already has content.
+    if (sessionIdRef.current.length > 0) {
+      setStatus('loading')
+      setError(null)
+    }
     if (windowModeRef.current) {
       refreshWindow()
       return
     }
-    refreshRoute()
-  }, [refreshRoute, refreshWindow])
+    // A binding that appeared after the first 3s window was missed: switch
+    // back to the in-memory source instead of re-reading the log.
+    if (retryBinding()) return
+    refreshRoute(true)
+  }, [refreshRoute, refreshWindow, retryBinding])
 
   /**
    * Throttled pull for the route subscription path: at most one run per
@@ -740,6 +822,7 @@ export function useTrail(
     loadingOlderRef.current = false
     sessionHasMoreRef.current = false
     windowFirstTurnRef.current = null
+    windowReadyRef.current = false
     initializingRef.current = false
     pendingRefreshRef.current = false
     setTurns(EMPTY)
@@ -789,6 +872,20 @@ export function useTrail(
   // Activation + source subscriptions (paused while invisible).
   React.useEffect(() => {
     if (sessionId.length === 0 || !visible || !bindingResolved) return undefined
+    // After a session switch the state still holds the PREVIOUS binding for
+    // one commit; wiring it up would fold the old session's window into the
+    // new panel (and briefly mark it ready). Drop a binding whose session /
+    // event feed the service no longer resolves for this session (compare the
+    // FACES, not the binding wrapper: services are free to return a fresh
+    // wrapper object per lookup) and let the resolve effect re-run.
+    if (binding !== undefined && binding.eventSource !== undefined && sessionsService !== undefined) {
+      const current = sessionsService.binding(sessionId)
+      const sameSession = current !== undefined
+        && (binding.session !== undefined && current.session !== undefined
+          ? current.session === binding.session
+          : current.eventSource !== undefined && current.eventSource === binding.eventSource)
+      if (!sameSession) return undefined
+    }
     const feed = binding?.eventSource
     const session = binding?.session
     const windowMode = feed !== undefined && session !== undefined && typeof session.loadOlder === 'function'
@@ -836,6 +933,7 @@ export function useTrail(
     loadInitialRoute,
     refreshRoute,
     schedulePull,
+    sessionsService,
   ])
 
   return { turns, stats, status, error, refresh, hasOlder, loadingOlder, loadOlder }
