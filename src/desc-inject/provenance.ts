@@ -10,9 +10,12 @@
  * The rules, strongest first:
  *   1. A frame under `app.asar` or under a `node_modules/@deepseek-ai/`
  *      package is Host-owned.
- *   2. `dsh-mcp-*` packages are bridges that surface externally configured
- *      tools (MCP servers); their registrations are injected tools, not Host
- *      native tools.
+ *   2. The MCP client bridge (`@deepseek-ai/dsh-mcp-client`) surfaces
+ *      externally configured MCP server tools; its registrations are injected
+ *      tools, not Host native tools. Other `dsh-mcp-*` packages are Host-owned:
+ *      `dsh-mcp-resources` registers the shared `list_mcp_resources` /
+ *      `list_mcp_resource_templates` / `read_mcp_resource` protocol tools, and
+ *      `dsh-mcp-manager` only mounts client instances.
  *   3. Any other application frame is a plugin (profile package or a linked
  *      local checkout without `node_modules`).
  *   4. No usable frame -> `unknown`; the caller applies its configured
@@ -57,8 +60,13 @@ const FRAMEWORK_PACKAGES = new Set([
   '@deepseek-ai/dsh-util-values',
 ])
 
-/** Bridge packages that register tools configured elsewhere (MCP servers). */
-const BRIDGE_PATTERN = /^@deepseek-ai\/dsh-mcp-/u
+/**
+ * Host-owned packages that bridge tools from an external MCP server. Only the
+ * client bridge registers externally configured tools; `dsh-mcp-resources`
+ * (shared protocol tools) and `dsh-mcp-manager` (instance composition) stay
+ * Host-native even though they live under the same `dsh-mcp-*` prefix.
+ */
+const BRIDGE_PACKAGES: ReadonlySet<string> = new Set(['@deepseek-ai/dsh-mcp-client'])
 
 /** This plugin's own frames (listener, stack capture, shadow registration). */
 const SELF_PATTERN = /(?:^|\/)(?:src|lib)\/desc-inject(?:\.js|\/|$)/u
@@ -140,7 +148,7 @@ export function classifyRegistrationStack(stack: string | undefined): ToolOrigin
     if (isSelfFile(frame.file)) continue
     const pkg = packageFromPath(frame.file)
     // A bridge's own registration frame is the owner, not an interceptor.
-    if (pkg !== undefined && BRIDGE_PATTERN.test(pkg)) return { kind: 'plugin', source: pkg }
+    if (pkg !== undefined && BRIDGE_PACKAGES.has(pkg)) return { kind: 'plugin', source: pkg }
     if (pkg !== undefined && FRAMEWORK_PACKAGES.has(pkg)) continue
     if (frame.functionName !== undefined && REGISTER_WRAPPER.test(frame.functionName)) continue
     if (isHostFile(frame.file) || pkg?.startsWith('@deepseek-ai/') === true) {

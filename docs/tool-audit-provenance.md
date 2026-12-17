@@ -1,6 +1,6 @@
 # 工具审计的注入范围：按注册来源判定（provenance）
 
-版本：dsh-trace-inspect 0.12.17 · 宿主：DSH 0.2.2-rc.3 · 2026-11-26
+版本：dsh-trace-inspect 0.12.20（0.12.17 初版，0.12.20 修正 MCP 协议工具分类）· 宿主：DSH 0.2.2-rc.3 · 2026-12-17
 
 ## 为什么改
 
@@ -41,7 +41,11 @@
 ### 分类规则（`src/desc-inject/provenance.ts`）
 
 1. 帧路径含 `/app.asar/` 或 `/node_modules/@deepseek-ai/` → **host**（`app.asar` 文件同样按 host）。
-2. 包名匹配 `@deepseek-ai/dsh-mcp-*` → **plugin**：MCP 桥接包注册的是外部/插件工具（含部署级 MCP server），不是宿主原生工具。
+2. 包名是 `@deepseek-ai/dsh-mcp-client` → **plugin**：只有这个 MCP 客户端桥接包注册的是外部 MCP server 的工具（含部署级 MCP server），不是宿主原生工具。其他 `dsh-mcp-*` 包仍按宿主原生处理：
+   - `@deepseek-ai/dsh-mcp-resources` 注册共享协议工具 `list_mcp_resources` / `list_mcp_resource_templates` / `read_mcp_resource`（按调用 agent 的作用域解析 resource provider）；
+   - `@deepseek-ai/dsh-mcp-manager` 只挂载 mcp-client 实例，不注册工具。
+
+   0.12.17–0.12.19 的宽泛 `^@deepseek-ai/dsh-mcp-` 规则把 `dsh-mcp-resources` 误判成插件：审计给三个协议工具在每个 agent 层注册了带 `description` 的影子；当项目级 MCP server 在自己的 agent scope 里调用 `mcpResources.register()` 时，`registerResourceTools()` 再注册同名协议工具会撞上影子（`tool "list_mcp_resources" is already registered in this scope`），provider 被回滚，随后 `list_mcp_resources` / `list_mcp_resource_templates` / `read_mcp_resource` 执行报 `MCP resource server "<name>" is unavailable in this agent's scope`。
 3. 其余应用帧 → **plugin**（profile 包或有 `node_modules` 的本地 link；无 `node_modules` 的本地 checkout 也按插件）。
 4. 没有可用帧 → **unknown**，交给兜底。
 
@@ -51,7 +55,9 @@
 
 ### 注入决策（`src/desc-inject/policy.ts`）
 
-顺序：schema 可扩展（object 根、无同名 `description`）→ `excludePrefixes` → `prefixes` → 来源（host=false / plugin=true）→ 层（agent=true）→ `unknownOrigin`（默认 `native`）。
+顺序：**MCP 协议工具硬排除**（`list_mcp_resources` / `list_mcp_resource_templates` / `read_mcp_resource` 永不注入，优先级高于 `prefixes` 与 `unknownOrigin`）→ schema 可扩展（object 根、无同名 `description`）→ `excludePrefixes` → `prefixes` → 来源（host=false / plugin=true）→ 层（agent=true）→ `unknownOrigin`（默认 `native`）。
+
+协议工具的名字硬排除是第二道防线：即使来源观测失败落在 `unknown`、注册在 agent 自身层、或配置了 `prefixes` / `unknownOrigin: plugin`，也不会再给这三个共享工具建影子或就地装饰，因此不会阻塞 per-agent MCP resource provider 的注册。
 
 ## 激活顺序：为什么 `agents` 改为懒加载
 

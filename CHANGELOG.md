@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.12.20] - 2026-12-17
+
+### Fixed
+
+- **开启工具审计后，MCP 协议工具（`list_mcp_resources` / `list_mcp_resource_templates` / `read_mcp_resource`）执行报 `MCP resource server "<name>" is unavailable in this agent's scope`**：根因是注册来源分类把整个 `@deepseek-ai/dsh-mcp-*` 前缀都当成 MCP 桥接插件，`@deepseek-ai/dsh-mcp-resources` 注册的三个共享协议工具因此被误装饰，审计在每个 agent 层给它们注册了带 `description` 的影子。项目级 MCP server（挂在 `agent.ctx`）首次注册 resource provider 时会调用 `mcpResources.register()` → `registerResourceTools()`，再往该 agent 作用域注册同名协议工具就撞上审计影子（`tool "list_mcp_resources" is already registered in this scope`），provider 被回滚；此后调用协议工具虽然能进入工具本体，却在调用 agent 作用域里找不到 server 而报错。同一根因也让这三个协议工具的模型 schema 无端多出必填 `description`。
+  - `provenance.ts` 只把 `@deepseek-ai/dsh-mcp-client` 认作 MCP 客户端桥接包；`dsh-mcp-resources`（共享协议工具）与 `dsh-mcp-manager`（实例组合）保持宿主原生。
+  - `policy.ts` 增加协议工具名硬排除（优先级高于 `prefixes` / `unknownOrigin` / agent 层兜底），即使来源观测缺失也绝不注入、绝不建影子。
+  - 常规 MCP 工具（`mcp__<server>__<tool>`）、第三方插件工具与 commander 工具的审计注入不变。
+
+### Verification
+
+- 新增测试：provenance 分类（`dsh-mcp-resources` / `dsh-mcp-manager` = host，`dsh-mcp-client` = plugin）、policy 硬排除（plugin origin / agent 层 / `prefixes` / `unknownOrigin: plugin` 均不注入）、plugin 集成（三个协议工具既不建影子也不就地装饰，普通 MCP 工具仍注入）。
+- 全量 **707 例 / 26 文件**通过；`pnpm typecheck` 0；`pnpm build` + bundle 契约自检通过。
+- 真实 DSH 注册表复现（真实 `ToolsService` + `McpResourceRuntime`，全局 MCP server + per-agent MCP server）：修复前协议工具被注入、agent 注册报 `already registered in this scope`、执行报 `unavailable in this agent's scope`；修复后 schema 无 `description`、agent 注册成功、执行返回 resource 列表。
+
 ## [0.12.19] - 2026-12-03
 
 ### Fixed

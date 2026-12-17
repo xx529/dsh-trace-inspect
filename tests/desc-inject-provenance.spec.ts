@@ -20,6 +20,8 @@ const npmHost = 'file:///Users/lzx/.nvm/versions/node/v24.19.0/lib/node_modules/
 const profilePlugin = 'file:///Users/lzx/.dsh/profiles/desktop/node_modules/dsh-commander/lib/host/tools/index.js'
 const linkedPlugin = 'file:///Users/lzx/Documents/GitHub/dsh-commander/packages/dsh-commander/lib/host/tools/index.js'
 const bridge = 'file:///Users/lzx/.nvm/versions/node/v24.19.0/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-mcp-client/lib/index.js'
+const resourceTools = 'file:///Users/lzx/.nvm/versions/node/v24.19.0/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-mcp-resources/lib/index.js'
+const mcpManager = 'file:///Users/lzx/.nvm/versions/node/v24.19.0/lib/node_modules/@deepseek-ai/dsh/node_modules/@deepseek-ai/dsh-mcp-manager/lib/index.js'
 const self = 'file:///Users/lzx/.dsh/profiles/desktop/node_modules/dsh-trace-inspect/lib/desc-inject.js'
 
 describe('desc-inject provenance — stack parsing', () => {
@@ -71,7 +73,16 @@ describe('desc-inject provenance — classification', () => {
   })
 
   it('treats MCP bridge registrations as injected plugin tools', () => {
-    expect(classifyRegistrationStack(stack(`register (${bridge}:10:2)`))).toMatchObject({ kind: 'plugin' })
+    expect(classifyRegistrationStack(stack(`register (${bridge}:10:2)`))).toMatchObject({ kind: 'plugin', source: '@deepseek-ai/dsh-mcp-client' })
+  })
+
+  it('keeps Host MCP protocol tools and the MCP manager Host-native', () => {
+    // dsh-mcp-resources registers list_mcp_resources / list_mcp_resource_templates
+    // / read_mcp_resource; dsh-mcp-manager only mounts client instances. The
+    // old broad `dsh-mcp-*` bridge pattern misclassified both as plugins, so the
+    // audit shadowed the shared protocol tools into every agent layer.
+    expect(classifyRegistrationStack(stack(`registerResourceTools (${resourceTools}:10:2)`))).toMatchObject({ kind: 'host', source: '@deepseek-ai/dsh-mcp-resources' })
+    expect(classifyRegistrationStack(stack(`new apply (${mcpManager}:10:2)`))).toMatchObject({ kind: 'host', source: '@deepseek-ai/dsh-mcp-manager' })
   })
 
   it('skips a register wrapper frame and keeps the real caller', () => {

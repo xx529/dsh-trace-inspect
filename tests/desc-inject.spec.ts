@@ -7,7 +7,7 @@ import { mkdtempSync, readFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { shouldInject } from '../src/desc-inject/policy'
+import { MCP_PROTOCOL_TOOLS, isMcpProtocolTool, shouldInject } from '../src/desc-inject/policy'
 import {
   MARKER, PARAM_NAME, describeSchemas, hasInjectedParameter, injectable,
   projectSchema, stripInjected, withDescriptionParameter,
@@ -129,6 +129,28 @@ describe('desc-inject policy — provenance decides, prefixes override', () => {
   it('keeps the schema guard ahead of every override', () => {
     const withDescription = { type: 'object', properties: { description: { type: 'string' } } }
     expect(shouldInject({ ...base, layer: 'deployment', parameters: withDescription, includePrefixes: ['acme_'], origin: { kind: 'plugin' } })).toBe(false)
+  })
+
+  it('never audits the Host MCP protocol tools', () => {
+    const parameters = { type: 'object', properties: { server: { type: 'string' } }, required: ['server'] }
+    expect([...MCP_PROTOCOL_TOOLS].sort()).toEqual([
+      'list_mcp_resource_templates', 'list_mcp_resources', 'read_mcp_resource',
+    ])
+    for (const name of MCP_PROTOCOL_TOOLS) {
+      expect(isMcpProtocolTool(name)).toBe(true)
+      // Even a misclassified plugin origin, an agent layer, and force-include
+      // prefixes must leave the shared protocol tools untouched.
+      expect(shouldInject({
+        ...base,
+        name,
+        parameters,
+        layer: 'agent',
+        origin: { kind: 'plugin', source: '@deepseek-ai/dsh-mcp-resources' },
+        includePrefixes: ['list_', 'read_'],
+        unknownOrigin: 'plugin',
+      })).toBe(false)
+    }
+    expect(isMcpProtocolTool('mcp__probe__probe')).toBe(false)
   })
 })
 

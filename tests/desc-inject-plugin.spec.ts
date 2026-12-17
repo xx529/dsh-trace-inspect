@@ -525,6 +525,43 @@ describe('desc-inject plugin — default families and shadow lifecycle', () => {
   })
 })
 
+describe('desc-inject plugin — Host MCP protocol tools', () => {
+  it('never decorates or shadows list_mcp_resources / list_mcp_resource_templates / read_mcp_resource', () => {
+    const plugin = harness({ enabledByDefault: true, prefixes: ['list_', 'read_'] })
+    const tools = [
+      definition('list_mcp_resources', { type: 'object', properties: { server: { type: 'string' }, cursor: { type: 'string' } }, required: ['server'] }),
+      definition('list_mcp_resource_templates', { type: 'object', properties: { server: { type: 'string' }, cursor: { type: 'string' } }, required: ['server'] }),
+      definition('read_mcp_resource', { type: 'object', properties: { server: { type: 'string' }, uri: { type: 'string' } }, required: ['server', 'uri'] }),
+      definition('mcp__probe__probe'),
+    ]
+    plugin.changeTools(tools)
+    const session = agent('session-protocol-tools')
+    plugin.create(session)
+
+    expect(session.shadows.map(value => value.name)).toEqual(['mcp__probe__probe'])
+    for (const protocol of tools.slice(0, 3)) {
+      expect(protocol.parameters.properties).not.toHaveProperty(PARAM_NAME)
+      expect(protocol.parameters.required).not.toContain(PARAM_NAME)
+    }
+    // A regular plugin tool is still audited.
+    expect(session.shadows[0]?.parameters.properties).toHaveProperty(PARAM_NAME)
+  })
+
+  it('leaves an agent-scoped protocol definition undecorated', () => {
+    const plugin = harness({ enabledByDefault: true })
+    const scopedProtocol = definition('list_mcp_resources', { type: 'object', properties: { server: { type: 'string' } }, required: ['server'] })
+    const scopedPlugin = definition('mcp__probe__probe')
+    plugin.addScoped('session-protocol-scoped', scopedProtocol)
+    plugin.addScoped('session-protocol-scoped', scopedPlugin)
+    const session = agent('session-protocol-scoped')
+    plugin.create(session)
+
+    expect(scopedProtocol.parameters.properties).not.toHaveProperty(PARAM_NAME)
+    expect(scopedPlugin.parameters.properties).toHaveProperty(PARAM_NAME)
+    expect(session.shadows).toHaveLength(0)
+  })
+})
+
 describe('desc-inject plugin — provenance fallback and explicit overrides', () => {
   it('does not audit a tool registered before the plugin loaded (unknown = native)', () => {
     const plugin = harness({ enabledByDefault: true, initialDefinitions: [definition('legacy_widget')] })

@@ -24,6 +24,24 @@ export type ToolLayerKind =
 /** How to treat a registration with no observable provenance. */
 export type UnknownOrigin = 'native' | 'plugin'
 
+/**
+ * Host MCP protocol tools registered by `@deepseek-ai/dsh-mcp-resources`.
+ * They are shared Host tools that resolve their MCP server in the calling
+ * agent's scope; decorating them shadows the shared names and blocks a
+ * per-agent MCP resource server from registering its own provider. They are
+ * never audited, even through provenance fallbacks or explicit overrides.
+ */
+export const MCP_PROTOCOL_TOOLS: ReadonlySet<string> = new Set([
+  'list_mcp_resources',
+  'list_mcp_resource_templates',
+  'read_mcp_resource',
+])
+
+/** Whether a tool name is one of the Host MCP protocol tools. */
+export function isMcpProtocolTool(name: string): boolean {
+  return MCP_PROTOCOL_TOOLS.has(name)
+}
+
 /** One injection decision's inputs. */
 export interface InjectionInput {
   name: string
@@ -43,10 +61,11 @@ export interface InjectionInput {
 /**
  * Whether the audit should decorate this registration.
  *
- * Order: schema eligibility -> explicit exclude -> explicit include ->
- * observed provenance -> layer -> unknown fallback.
+ * Order: MCP protocol exclusion -> schema eligibility -> explicit exclude ->
+ * explicit include -> observed provenance -> layer -> unknown fallback.
  */
 export function shouldInject(input: InjectionInput): boolean {
+  if (isMcpProtocolTool(input.name)) return false
   if (!injectable(input.parameters)) return false
   if (matchesPrefix(input.name, input.excludePrefixes)) return false
   if (matchesPrefix(input.name, input.includePrefixes)) return true
