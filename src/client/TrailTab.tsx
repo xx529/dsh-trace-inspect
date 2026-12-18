@@ -40,7 +40,7 @@ import type {
   TrailTurn,
   TurnItem,
 } from '../trail-model'
-import { countToolBatches, groupParallelItems, parallelGroupsOf, stepsOf } from '../trail-model'
+import { groupParallelItems, isToolCallStep, parallelGroupsOf, stepsOf } from '../trail-model'
 import { detectLang, t, type Lang } from './locales'
 import {
   fetchToolDetail,
@@ -224,7 +224,7 @@ interface UiStrings {
   syncing: string
   syncFailed: string
   stepCount: (n: number) => string
-  /** Tool call count (`z 调用`): tool/call rows only, never non-tool events. */
+  /** Tool count (`z 工具`): tool/call rows only, never non-tool events. */
   callCount: (n: number) => string
   /** Tooltip of the step / call counters. */
   stepsLabel: string
@@ -290,8 +290,8 @@ const ZH_UI: UiStrings = {
   syncing: '只读 · 同步中…',
   syncFailed: '只读 · 同步失败',
   stepCount: (n) => `${n} 步`,
-  callCount: (n) => `${n} 调用`,
-  stepsLabel: '工具步骤数（同一助手步骤的并行调用算 1 步）',
+  callCount: (n) => `${n} 工具`,
+  stepsLabel: 'DSH 步数（step/end：每个助手步骤计 1 步，并行调用不额外计步）',
   callsLabel: '工具调用次数（只统计 tool/call，不含注入 / 压缩 / 输出等非工具事件）',
   parallelGroups: (n) => `${n} 个并行组`,
   failCount: (n) => `${n} 失败`,
@@ -301,11 +301,11 @@ const ZH_UI: UiStrings = {
   totalDuration: '总时长',
   toolDist: '工具分布',
   charsLeft: (n) => `还有 ${groupThousands(n)} 字符`,
-  shownAll: (turns, steps, calls) => `已显示全部 ${turns} 轮 ${steps} 步 ${calls} 调用`,
-  shownFiltered: (turns, steps, calls) => `已筛选 ${turns} 轮 ${steps} 步 ${calls} 调用`,
+  shownAll: (turns, steps, calls) => `已显示全部 ${turns} 轮 ${steps} 步 ${calls} 工具`,
+  shownFiltered: (turns, steps, calls) => `已筛选 ${turns} 轮 ${steps} 步 ${calls} 工具`,
   shownFilteredRows: (turns, rows) => `已筛选 ${turns} 轮 · ${rows} 条`,
-  shownRecent: (turns, steps, calls) => `已加载最近 ${turns} 轮 ${steps} 步 ${calls} 调用`,
-  partialCount: (turns, steps, calls) => `最近 ${turns} 轮 ${steps} 步 ${calls} 调用`,
+  shownRecent: (turns, steps, calls) => `已加载最近 ${turns} 轮 ${steps} 步 ${calls} 工具`,
+  partialCount: (turns, steps, calls) => `最近 ${turns} 轮 ${steps} 步 ${calls} 工具`,
   loadEarlier: '加载更早的历史',
   loadingEarlier: '正在加载更早历史…',
   searchLoadedOnly: (turns) => `搜索只覆盖已加载的最近 ${turns} 轮`,
@@ -338,8 +338,8 @@ const EN_UI: UiStrings = {
   syncing: 'Read-only · syncing…',
   syncFailed: 'Read-only · sync failed',
   stepCount: (n) => `${n} step${n === 1 ? '' : 's'}`,
-  callCount: (n) => `${n} call${n === 1 ? '' : 's'}`,
-  stepsLabel: 'Tool steps (parallel calls in one assistant step count as one step)',
+  callCount: (n) => `${n} tool${n === 1 ? '' : 's'}`,
+  stepsLabel: 'DSH steps (step/end: one per assistant step; parallel calls add no steps)',
   callsLabel: 'Tool calls (tool/call rows only — no injections, compactions or other non-tool events)',
   parallelGroups: (n) => `${n} parallel group${n === 1 ? '' : 's'}`,
   failCount: (n) => `${n} failed`,
@@ -349,11 +349,11 @@ const EN_UI: UiStrings = {
   totalDuration: 'Total duration',
   toolDist: 'Tool distribution',
   charsLeft: (n) => `${groupThousands(n)} more chars`,
-  shownAll: (turns, steps, calls) => `Showing all ${turns} turns ${steps} steps ${calls} calls`,
-  shownFiltered: (turns, steps, calls) => `Filtered to ${turns} turns ${steps} steps ${calls} calls`,
+  shownAll: (turns, steps, calls) => `Showing all ${turns} turns ${steps} steps ${calls} tools`,
+  shownFiltered: (turns, steps, calls) => `Filtered to ${turns} turns ${steps} steps ${calls} tools`,
   shownFilteredRows: (turns, rows) => `Filtered to ${turns} turns · ${rows} rows`,
-  shownRecent: (turns, steps, calls) => `Loaded the latest ${turns} turns ${steps} steps ${calls} calls`,
-  partialCount: (turns, steps, calls) => `Latest ${turns} turns ${steps} steps ${calls} calls`,
+  shownRecent: (turns, steps, calls) => `Loaded the latest ${turns} turns ${steps} steps ${calls} tools`,
+  partialCount: (turns, steps, calls) => `Latest ${turns} turns ${steps} steps ${calls} tools`,
   loadEarlier: 'Load earlier history',
   loadingEarlier: 'Loading earlier history…',
   searchLoadedOnly: (turns) => `Search covers only the latest ${turns} loaded turns`,
@@ -1329,23 +1329,29 @@ export function TrailTab(props: TrailTabProps): React.ReactElement | null {
   }, [turns, filter, query, searchActive])
 
   /**
-   * Steps / calls actually shown under the current filters (the list footer
-   * count). Steps use the SAME parallel-batch grouping the detail body renders
-   * (countToolBatches), so a filtered view and its footer agree.
+   * Native displayed counts under the current filters (footer). Turns/steps
+   * follow DSH sessionStats (step/end) while calls count only the tool/call
+   * rows that match the active filter/search.
    */
   const shownCounts = React.useMemo(() => {
-    if (filter === 'all' && !searchActive) return { steps: stats.total, calls: stats.calls }
+    if (filter === 'all' && !searchActive) {
+      return { turns: turns.length, steps: stats.total, calls: stats.calls }
+    }
     if (filter === 'inject' || filter === 'compact') return null
+    let visibleTurnCount = 0
     let steps = 0
     let calls = 0
     for (const turn of visibleTurns) {
-      const matched = turn.items.filter((item) => item.kind === 'tool' && stepMatches(item.step, filter, query))
-      const counts = countToolBatches(matched)
-      steps += counts.steps
-      calls += counts.calls
+      visibleTurnCount += 1
+      steps += turn.stepsCount
+      for (const item of turn.items) {
+        if (item.kind === 'tool' && isToolCallStep(item.step) && stepMatches(item.step, filter, query)) {
+          calls += 1
+        }
+      }
     }
-    return { steps, calls }
-  }, [visibleTurns, filter, query, searchActive, stats.total, stats.calls])
+    return { turns: visibleTurnCount, steps, calls }
+  }, [turns.length, visibleTurns, filter, query, searchActive, stats.total, stats.calls])
 
   /** Row count for the non-tool filters (injections / compactions). */
   const shownRowCount = React.useMemo(() => {
@@ -2155,7 +2161,7 @@ export function TrailTab(props: TrailTabProps): React.ReactElement | null {
                 : ui.shownAll(turns.length, stats.total, stats.calls))
             : shownCounts === null
               ? ui.shownFilteredRows(visibleTurns.length, shownRowCount)
-              : ui.shownFiltered(visibleTurns.length, shownCounts.steps, shownCounts.calls)}
+              : ui.shownFiltered(shownCounts.turns, shownCounts.steps, shownCounts.calls)}
         </div>
       </div>
     )

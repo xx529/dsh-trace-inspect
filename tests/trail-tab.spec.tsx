@@ -58,27 +58,32 @@ const toolResult = (seq: number, callId: string, text: string): Ev => ev('tool/r
   callId,
   content: [{ type: 'text', text }],
 })
+const stepEnd = (seq: number, turn: number, step: number): Ev => ev('step/end', seq, { turn, step })
 
 const oneTurn = (): Ev[] => [
   user(1, 'deploy the service'),
   turnStart(2, 1),
   toolCall(3, 'bash', 'kubectl apply'),
-  assistant(4, 'deployed'),
-  turnEnd(5, 1),
+  stepEnd(4, 1, 1),
+  assistant(5, 'deployed'),
+  stepEnd(6, 1, 2),
+  turnEnd(7, 1),
 ]
 
 const twoTurns = (): Ev[] => [
   ...oneTurn(),
-  user(6, 'rollback'),
-  turnStart(7, 2),
-  toolCall(8, 'bash', 'kubectl rollout undo'),
-  ev('tool/result', 9, {
-    callId: 'c8',
+  user(8, 'rollback'),
+  turnStart(9, 2),
+  toolCall(10, 'bash', 'kubectl rollout undo'),
+  ev('tool/result', 11, {
+    callId: 'c10',
     error: { name: 'CommandError', code: 'E1' },
     content: [{ type: 'text', text: 'rollback failed: E1' }],
   }),
-  assistant(10, 'rollback failed'),
-  turnEnd(11, 2),
+  stepEnd(12, 2, 1),
+  assistant(13, 'rollback failed'),
+  stepEnd(14, 2, 2),
+  turnEnd(15, 2),
 ]
 
 /** One `read` step whose result is prose-shaped Markdown (rendered by default). */
@@ -260,8 +265,8 @@ describe('TrailTab', () => {
     expect(screen.getByTestId('ttl-count').textContent).toBe('Reading…')
     const cards = await readyTurns(2)
     expect(cards).toHaveLength(2)
-    // v0.13 header line: `N 轮 M 步 Z 调用` (2 turns, 2 tool calls; error rows excluded).
-    expect(screen.getByTestId('ttl-count').textContent).toBe('2 turns 2 steps 2 calls')
+    // v0.14 header line: `N 轮 M 步 Z 工具` (native step/end steps + tool/call count).
+    expect(screen.getByTestId('ttl-count').textContent).toBe('2 turns 4 steps 2 tools')
     // Turn tags are the compact `#N` form.
     const tags = screen.getAllByTestId('ttl-turn-tag')
     expect(tags.map((el) => el.textContent)).toEqual(['#1', '#2'])
@@ -277,11 +282,11 @@ describe('TrailTab', () => {
     expect(steps.length).toBeGreaterThan(0)
     // Three-line card: the expanded turn carries a foot line (steps/failures).
     const foot = within(cards[1]).getByTestId('ttl-turn-foot')
-    expect(foot.textContent).toContain('1 step')
+    expect(foot.textContent).toContain('2 steps')
     expect(foot.textContent).toContain('1 failed')
     // The collapsed turn keeps the step count badge.
-    expect(within(cards[0]).getByTestId('ttl-steps-count').textContent).toBe('1 step')
-    expect(within(cards[1]).getByTestId('ttl-steps-count').textContent).toBe('1 step')
+    expect(within(cards[0]).getByTestId('ttl-steps-count').textContent).toBe('2 steps')
+    expect(within(cards[1]).getByTestId('ttl-steps-count').textContent).toBe('2 steps')
   })
 
   it('summarises the session as the same icon + count cluster mix as a turn head (v0.12.2)', async () => {
@@ -289,7 +294,7 @@ describe('TrailTab', () => {
     await readyTurns(2)
     const summary = document.querySelector('.ttl-summary') as HTMLElement | null
     expect(summary).toBeTruthy()
-    expect(summary?.querySelector('.ttl-summaryStat')?.textContent).toBe('2 turns 2 steps 2 calls')
+    expect(summary?.querySelector('.ttl-summaryStat')?.textContent).toBe('2 turns 4 steps 2 tools')
     // Failures stopped being a text run: the alert glyph + count is the chip.
     expect(summary?.querySelector('.ttl-summaryFail')).toBeNull()
     // Two bash calls in one cluster → one violet segment; the failure closes
@@ -2202,15 +2207,19 @@ describe('TrailTab — parallel tool-call batches (v0.8.0)', () => {
         user(1, 'parallel work'),
         turnStart(2, 1),
         ...calls,
-        assistant(64, 'done'),
-        turnEnd(65, 1),
+        stepEnd(64, 1, 1),
+        assistant(65, 'done'),
+        stepEnd(66, 1, 2),
+        turnEnd(67, 1),
       ])
       await waitFor(() => { expect(screen.getByTestId('ttl-count').textContent).toContain('1 轮') })
-      expect(screen.getByTestId('ttl-count').textContent).toBe('1 轮 1 步 61 调用')
-      expect(document.querySelector('.ttl-summaryStat')?.textContent).toBe('1 轮 1 步 61 调用')
+      // Native steps = 2 step/end events (the tool step + the final answer
+      // step), while all 61 parallel calls stay calls of the first step.
+      expect(screen.getByTestId('ttl-count').textContent).toBe('1 轮 2 步 61 工具')
+      expect(document.querySelector('.ttl-summaryStat')?.textContent).toBe('1 轮 2 步 61 工具')
       const card = screen.getByTestId('ttl-turn')
-      expect(within(card).getByTestId('ttl-steps-count').textContent).toBe('1 步')
-      expect(within(card).getByTestId('ttl-calls-count').textContent).toBe('61 调用')
+      expect(within(card).getByTestId('ttl-steps-count').textContent).toBe('2 步')
+      expect(within(card).getByTestId('ttl-calls-count').textContent).toBe('61 工具')
       expect(within(card).getByTestId('ttl-turn-parallel').getAttribute('title')).toBe('1 组并行调用 · 共 61 次')
       const groups = screen.getAllByTestId('ttl-parallel-group')
       expect(groups).toHaveLength(1)
@@ -2227,16 +2236,16 @@ describe('TrailTab — parallel tool-call batches (v0.8.0)', () => {
       fireEvent.click(screen.getByTestId('ttl-chip-bash'))
       await waitFor(() => { expect(screen.getAllByTestId('ttl-step')).toHaveLength(40) })
       expect(screen.getAllByTestId('ttl-parallel-group')).toHaveLength(1)
-      expect(screen.getByTestId('ttl-list-foot').textContent).toBe('已筛选 1 轮 1 步 40 调用')
+      expect(screen.getByTestId('ttl-list-foot').textContent).toBe('已筛选 1 轮 2 步 40 工具')
       fireEvent.click(screen.getByTestId('ttl-chip-read'))
       await waitFor(() => { expect(screen.getAllByTestId('ttl-step')).toHaveLength(16) })
-      expect(screen.getByTestId('ttl-list-foot').textContent).toBe('已筛选 1 轮 1 步 16 调用')
+      expect(screen.getByTestId('ttl-list-foot').textContent).toBe('已筛选 1 轮 2 步 16 工具')
     } finally {
       document.documentElement.lang = previous
     }
   })
 
-  it('sequential batches in one turn count separately: 1 轮 2 步 4 调用', async () => {
+  it('native steps follow step/end: two tool steps + a tool-less final step = 3 steps', async () => {
     const previous = document.documentElement.lang
     document.documentElement.lang = 'zh'
     try {
@@ -2245,15 +2254,19 @@ describe('TrailTab — parallel tool-call batches (v0.8.0)', () => {
         turnStart(2, 1),
         stepCall(3, 'read', '{}', 'c3', 1, 1),
         stepCall(4, 'read', '{}', 'c4', 1, 1),
-        stepCall(5, 'bash', '{}', 'c5', 1, 2),
+        stepEnd(5, 1, 1),
         stepCall(6, 'bash', '{}', 'c6', 1, 2),
-        turnEnd(7, 1),
+        stepCall(7, 'bash', '{}', 'c7', 1, 2),
+        stepEnd(8, 1, 2),
+        assistant(9, 'done'),
+        stepEnd(10, 1, 3),
+        turnEnd(11, 1),
       ])
       await waitFor(() => { expect(screen.getByTestId('ttl-count').textContent).toContain('1 轮') })
-      expect(screen.getByTestId('ttl-count').textContent).toBe('1 轮 2 步 4 调用')
+      expect(screen.getByTestId('ttl-count').textContent).toBe('1 轮 3 步 4 工具')
       const card = screen.getByTestId('ttl-turn')
-      expect(within(card).getByTestId('ttl-steps-count').textContent).toBe('2 步')
-      expect(within(card).getByTestId('ttl-calls-count').textContent).toBe('4 调用')
+      expect(within(card).getByTestId('ttl-steps-count').textContent).toBe('3 步')
+      expect(within(card).getByTestId('ttl-calls-count').textContent).toBe('4 工具')
       const groups = screen.getAllByTestId('ttl-parallel-group')
       expect(groups.map((group) => group.getAttribute('data-step'))).toEqual(['1', '2'])
       expect(groups.map((group) => within(group).getAllByTestId('ttl-step')).map((rows) => rows.length)).toEqual([2, 2])
@@ -2468,8 +2481,8 @@ describe('TrailTab — segmented history (v0.12.0)', () => {
     // Tail segment only: two cards, and the counts SAY they are partial.
     await waitFor(() => { expect(screen.getAllByTestId('ttl-turn')).toHaveLength(2) })
     expect(screen.getAllByTestId('ttl-turn-tag').map((el) => el.textContent)).toEqual(['#3', '#4'])
-    expect(screen.getByTestId('ttl-count').textContent).toBe('Latest 2 turns 0 steps 0 calls')
-    expect(screen.getByTestId('ttl-list-foot').textContent).toBe('Loaded the latest 2 turns 0 steps 0 calls')
+    expect(screen.getByTestId('ttl-count').textContent).toBe('Latest 2 turns 0 steps 0 tools')
+    expect(screen.getByTestId('ttl-list-foot').textContent).toBe('Loaded the latest 2 turns 0 steps 0 tools')
 
     fireEvent.click(screen.getByTestId('ttl-load-older'))
 
@@ -2477,7 +2490,7 @@ describe('TrailTab — segmented history (v0.12.0)', () => {
     // Prepended in order, and the control retires once the log is exhausted.
     expect(screen.getAllByTestId('ttl-turn-tag').map((el) => el.textContent)).toEqual(['#1', '#2', '#3', '#4'])
     expect(screen.queryByTestId('ttl-load-older')).toBeNull()
-    expect(screen.getByTestId('ttl-list-foot').textContent).toBe('Showing all 4 turns 0 steps 0 calls')
+    expect(screen.getByTestId('ttl-list-foot').textContent).toBe('Showing all 4 turns 0 steps 0 tools')
     expect(requests[0]).toEqual({ direction: 'before', maxTurns: 20 })
     expect(requests[1]).toEqual({ direction: 'before', beforeSeq: 9, maxTurns: 20 })
   })
@@ -2486,7 +2499,7 @@ describe('TrailTab — segmented history (v0.12.0)', () => {
     renderTab(twoTurns() as SessionEventLike[])
     await readyTurns(2)
     expect(screen.queryByTestId('ttl-load-older')).toBeNull()
-    expect(screen.getByTestId('ttl-list-foot').textContent).toBe('Showing all 2 turns 2 steps 2 calls')
+    expect(screen.getByTestId('ttl-list-foot').textContent).toBe('Showing all 2 turns 4 steps 2 tools')
   })
 
   it('keeps appending the live tail after a segmented open', async () => {
@@ -2590,7 +2603,7 @@ describe('TrailTab — session window source (v0.12.1)', () => {
     await waitFor(() => { expect(screen.getAllByTestId('ttl-turn')).toHaveLength(2) })
     expect(screen.getAllByTestId('ttl-turn-tag').map((el) => el.textContent)).toEqual(['#3', '#4'])
     // The session window itself is partial: counts say so, and the control is there.
-    expect(screen.getByTestId('ttl-count').textContent).toBe('Latest 2 turns 0 steps 0 calls')
+    expect(screen.getByTestId('ttl-count').textContent).toBe('Latest 2 turns 0 steps 0 tools')
     expect(screen.getByTestId('ttl-load-older')).toBeTruthy()
     // No route traffic at all — the entries are the ones already in memory.
     expect(fetchEvents).not.toHaveBeenCalled()
@@ -2611,7 +2624,7 @@ describe('TrailTab — session window source (v0.12.1)', () => {
     )
     await waitFor(() => { expect(screen.getAllByTestId('ttl-turn')).toHaveLength(2) })
     expect(screen.queryByTestId('ttl-load-older')).toBeNull()
-    expect(screen.getByTestId('ttl-list-foot').textContent).toBe('Showing all 2 turns 0 steps 0 calls')
+    expect(screen.getByTestId('ttl-list-foot').textContent).toBe('Showing all 2 turns 0 steps 0 tools')
   })
 
   it('pages earlier through the session loader and follows its prepend', async () => {
@@ -2639,7 +2652,7 @@ describe('TrailTab — session window source (v0.12.1)', () => {
     expect(loadOlder).toHaveBeenCalledTimes(1)
     expect(screen.getAllByTestId('ttl-turn-tag').map((el) => el.textContent)).toEqual(['#1', '#2', '#3', '#4'])
     expect(screen.queryByTestId('ttl-load-older')).toBeNull()
-    expect(screen.getByTestId('ttl-list-foot').textContent).toBe('Showing all 4 turns 0 steps 0 calls')
+    expect(screen.getByTestId('ttl-list-foot').textContent).toBe('Showing all 4 turns 0 steps 0 tools')
   })
 
   it('appends live entries of the window without re-folding from the route', async () => {

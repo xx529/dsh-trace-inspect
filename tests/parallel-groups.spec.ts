@@ -14,7 +14,6 @@
  */
 import { describe, expect, it } from 'vitest'
 import {
-  countToolBatches,
   foldTurns,
   groupParallelItems,
   parallelGroupsOf,
@@ -49,6 +48,7 @@ const call = (
   callId,
   ...(identity !== undefined ? { turn: identity.turn, step: identity.step } : {}),
 })
+const stepEnd = (seq: number, turn: number, step: number): Ev => ev('step/end', seq, { turn, step })
 const result = (seq: number, callId: string, text = 'ok'): Ev => ev('tool/result', seq, {
   callId,
   content: [{ type: 'text', text }],
@@ -255,43 +255,50 @@ describe('groupParallelItems — render entries', () => {
   })
 })
 
-describe('step / call statistics — parallel batches (v0.12.21)', () => {
-  it('61 parallel calls in one assistant step count as 1 step and 61 calls', () => {
+describe('step / call statistics — DSH native step/end authority', () => {
+  it('61 parallel calls in one assistant step count as 1 step and 61 tool calls', () => {
     const calls = Array.from({ length: 61 }, (_, i) =>
       call(3 + i, i < 40 ? 'bash' : i < 56 ? 'read' : 'edit', { turn: 1, step: 1 }, `c${3 + i}`),
     )
-    const events = toEvents(turnWith(calls))
+    const events = toEvents(turnWith([...calls, stepEnd(70, 1, 1)]))
     const turns = foldTurns(events)
     expect(turns[0].stepsCount).toBe(1)
     expect(turns[0].callsCount).toBe(61)
     expect(parallelGroupsOf(turns[0].items)).toHaveLength(1)
     expect(parallelGroupsOf(turns[0].items)[0].steps).toHaveLength(61)
-    expect(countToolBatches(turns[0].items)).toEqual({ steps: 1, calls: 61 })
 
     const folder = new TrailFolder()
     for (const event of events) folder.push(event)
     const stats = folder.stats()
+    expect(stats.turns).toBe(1)
     expect(stats.total).toBe(1)
     expect(stats.calls).toBe(61)
     expect(stats.tools.reduce((sum, tool) => sum + tool.count, 0)).toBe(61)
   })
 
-  it('sequential batches in one turn each count as a step', () => {
+  it('native steps follow step/end: sequential batches and a tool-less final step all count', () => {
     const batch1 = Array.from({ length: 30 }, (_, i) =>
       call(3 + i, 'bash', { turn: 1, step: 1 }, `c${3 + i}`),
     )
     const batch2 = Array.from({ length: 31 }, (_, i) =>
-      call(33 + i, 'read', { turn: 1, step: 2 }, `c${33 + i}`),
+      call(34 + i, 'read', { turn: 1, step: 2 }, `c${34 + i}`),
     )
-    const events = toEvents(turnWith([...batch1, ...batch2]))
+    const events = toEvents(turnWith([
+      ...batch1,
+      stepEnd(33, 1, 1),
+      ...batch2,
+      stepEnd(65, 1, 2),
+      ev('assistant/message', 66, { message: { content: [{ type: 'text', text: 'done' }] } }),
+      stepEnd(67, 1, 3),
+    ]))
     const turns = foldTurns(events)
-    expect(turns[0].stepsCount).toBe(2)
+    expect(turns[0].stepsCount).toBe(3)
     expect(turns[0].callsCount).toBe(61)
-    expect(countToolBatches(turns[0].items)).toEqual({ steps: 2, calls: 61 })
 
     const folder = new TrailFolder()
     for (const event of events) folder.push(event)
-    expect(folder.stats().total).toBe(2)
+    expect(folder.stats().turns).toBe(1)
+    expect(folder.stats().total).toBe(3)
     expect(folder.stats().calls).toBe(61)
   })
 
@@ -302,22 +309,36 @@ describe('step / call statistics — parallel batches (v0.12.21)', () => {
       result(5, 'c3'),
       result(6, 'c4'),
       ev('user/message', 7, { content: 'injected', message: { source: { kind: 'time-context' } } }),
-      ev('assistant/message', 8, { message: { content: [{ type: 'text', text: 'mid' }] } }),
-      call(9, 'bash', { turn: 1, step: 2 }),
-      errorResult(10, 'c9', { turn: 1, step: 2 }),
-      ev('tool/result', 11, { callId: 'ghost', content: [{ type: 'text', text: 'orphan' }] }),
-      turnEnd(200, 1),
+      stepEnd(8, 1, 1),
+      ev('assistant/message', 9, { message: { content: [{ type: 'text', text: 'mid' }] } }),
+      call(10, 'bash', { turn: 1, step: 2 }),
+      errorResult(11, 'c10', { turn: 1, step: 2 }),
+      ev('tool/result', 12, { callId: 'ghost', content: [{ type: 'text', text: 'orphan' }] }),
+      stepEnd(13, 1, 2),
     ]))
     const turns = foldTurns(events)
-    // batch (2 calls) + single call (step 2) = 2 steps; 3 calls; the context,
-    // output, error row and orphan row are not calls and add no steps.
+    // Two step/end events = 2 native steps; 3 tool/call rows = 3 calls. The
+    // context/output/error row/orphan row are rows, never steps or calls.
     expect(turns[0].stepsCount).toBe(2)
     expect(turns[0].callsCount).toBe(3)
-    expect(countToolBatches(turns[0].items)).toEqual({ steps: 2, calls: 3 })
 
     const folder = new TrailFolder()
     for (const event of events) folder.push(event)
+    expect(folder.stats().turns).toBe(1)
     expect(folder.stats().total).toBe(2)
     expect(folder.stats().calls).toBe(3)
+  })
+
+  it('turns count only distinct turn numbers that carry a closed step (native sessionStats)', () => {
+    const events = toEvents([
+      user(1, 'one'), turnStart(2, 1), stepEnd(3, 1, 1), turnEnd(4, 1),
+      user(5, 'empty'), turnStart(6, 2), turnEnd(7, 2),
+      user(8, 'two'), turnStart(9, 3), stepEnd(10, 3, 1), stepEnd(11, 3, 2), turnEnd(12, 3),
+    ])
+    const folder = new TrailFolder()
+    for (const event of events) folder.push(event)
+    expect(folder.stats().turns).toBe(2)
+    expect(folder.stats().total).toBe(3)
+    expect(folder.snapshot().map((turn) => turn.stepsCount)).toEqual([1, 0, 2])
   })
 })

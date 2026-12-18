@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.12.22] - 2026-12-18
+
+### Fixed
+
+- **步数口径改用 DSH 原生的 `step/end`，不再自行按工具并行批次推算**：DSH 的 `sessionStats` 投影（`@deepseek-ai/dsh-session-stats/src/projection.ts`，底部状态栏同源）规定：
+  - **步** = `step/end` 事件数：每个助手模型步骤恰好一条，完成 / 失败 / 取消 / max-tokens 的步骤都计入；同一助手步骤内并行或顺序下发的多个工具调用不会额外计步。
+  - **轮** = 至少有一个 `step/end` 的去重 turn 数。
+  - **工具** = 仅 `tool/call` 行；`tool/result` 错误行、孤儿结果行、注入、压缩、输出和用户输入均不计入。
+  - `TrailTurn.stepsCount` 改由该轮的 `step/end` 计数；`TrailStats` 新增 `turns`，`total` 为 `step/end` 总数；`calls` 继续只统计工具调用；移除并行批次步数口径。
+  - `wire.ts` 事件投影保留 `step/start` / `step/end` 的 `turn` / `step`，回退路由与客户端窗口路径口径一致。
+  - 头部、汇总、轮次卡、页脚与筛选后页脚统一显示 `n 轮 m 步 z 工具`；并行分组仅用于展示。
+
+### Verification
+
+- 新增模型与界面用例：61 个并行工具调用所在的工具步骤 + 一个无工具最终步骤（2 个 `step/end`）显示 `1 轮 2 步 61 工具`；同一轮两个工具步骤 + 一个无工具最终步骤显示 `1 轮 3 步 4 工具`；非工具事件、错误行、孤儿行不增步数/工具数；`step/end` 投影保留 `turn/step`。
+- 全量 **714 例 / 26 文件**通过；`pnpm typecheck` 0；`pnpm build` 通过。
+
 ## [0.12.21] - 2026-12-18
 
 ### Fixed

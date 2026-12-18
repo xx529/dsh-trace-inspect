@@ -319,6 +319,13 @@ describe('surface bookkeeping passthrough (AC3)', () => {
     }
   })
 
+  it('keeps step/start and step/end identity for native step counting', () => {
+    const end = project(ev({ type: 'step/end', seq: 181, data: { turn: 3, step: 2, extra: 'drop-me' } }))
+    expect(end).toEqual({ type: 'step/end', seq: 181, data: { turn: 3, step: 2 } })
+    const start = project(ev({ type: 'step/start', seq: 180, data: { turn: 3, step: 2 } }))
+    expect(start).toEqual({ type: 'step/start', seq: 180, data: { turn: 3, step: 2 } })
+  })
+
   it('keeps the surface fields even when the event has no data at all', () => {
     const out = project(ev({ type: 'step/end', seq: 181, surfaceOp: { op: 'replace', startSeq: 5, endSeq: 5 }, sourceEventSeqs: [5] }))
     expect(out).toEqual({

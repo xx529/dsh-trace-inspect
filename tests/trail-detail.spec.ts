@@ -13,7 +13,6 @@
  */
 import { describe, expect, it } from 'vitest'
 import {
-  countToolBatches,
   foldTurns,
   isToolCallStep,
   stepsOf,
@@ -101,8 +100,9 @@ const rawReplace = (seq: number, callId: string, replacement: string, startSeq: 
 })
 
 /** Reference stats: derive from turns exactly like TrailTab does. */
-function referenceStats(turns: TrailTurn[]): { total: number; calls: number; failed: number; tools: Array<{ name: string; count: number }>; compactions: number; compactionTokens: number; compactionMs: number } {
+function referenceStats(turns: TrailTurn[]): { turns: number; total: number; calls: number; failed: number; tools: Array<{ name: string; count: number }>; compactions: number; compactionTokens: number; compactionMs: number } {
   let total = 0
+  let closedTurns = 0
   let calls = 0
   let failed = 0
   let compactions = 0
@@ -110,9 +110,11 @@ function referenceStats(turns: TrailTurn[]): { total: number; calls: number; fai
   let compactionMs = 0
   const byTool = new Map<string, number>()
   for (const turn of turns) {
-    const counts = countToolBatches(turn.items)
-    total += counts.steps
-    calls += counts.calls
+    total += turn.stepsCount
+    if (turn.stepsCount > 0) closedTurns += 1
+    for (const step of stepsOf(turn)) {
+      if (isToolCallStep(step)) calls += 1
+    }
     compactions += turn.compactions
     compactionTokens += turn.compactionTokens
     compactionMs += turn.compactionMs
@@ -124,6 +126,7 @@ function referenceStats(turns: TrailTurn[]): { total: number; calls: number; fai
     }
   }
   return {
+    turns: closedTurns,
     total,
     calls,
     failed,
@@ -557,8 +560,9 @@ describe('tool/result — errors (§3.2)', () => {
     })
     expect(turns[0].hasError).toBe(true)
     expect(turns[0].status).toBe('error')
-    // One tool/call = one step; the extra error row is a detail row only.
-    expect(turns[0].stepsCount).toBe(1)
+    // Native steps require step/end (absent here); the extra error row is only
+    // a detail row, and the call itself still counts once.
+    expect(turns[0].stepsCount).toBe(0)
     expect(turns[0].callsCount).toBe(1)
   })
 
@@ -842,7 +846,8 @@ describe('foldTurns ≡ TrailFolder on detail fixtures (§3.7)', () => {
     const turn2 = stepsOf(batch[1])
     expect(turnsTexts(turn2)).toEqual(['PRUNED'])
     expect(turn2[0].result?.replacedBy).toBe(16)
-    expect(batch[1].stepsCount).toBe(1)
+    expect(batch[1].stepsCount).toBe(0)
+    expect(batch[1].callsCount).toBe(1)
   })
 
   it('a late replace invalidates the frozen slot of a closed turn and rewrites the step in place', () => {

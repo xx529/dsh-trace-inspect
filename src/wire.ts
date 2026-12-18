@@ -299,6 +299,17 @@ export function projectEvent(event: SessionEventLike): SessionEventLike {
     case 'turn/end':
       return typeof data.turn === 'number' ? withData(base, { turn: data.turn }) : base
 
+    // Native step boundaries: `step/end` is the counted step event for DSH's
+    // sessionStats projection, so its turn/step identity must survive the wire
+    // projection (the trail counts it instead of guessing from tool batches).
+    case 'step/start':
+    case 'step/end': {
+      const out: Record<string, unknown> = {}
+      if (typeof data.turn === 'number') out.turn = data.turn
+      if (typeof data.step === 'number') out.step = data.step
+      return withData(base, out)
+    }
+
     case 'user/message': {
       const out: Record<string, unknown> = {}
       // Injected context is model-read material, not a chat bubble: it keeps

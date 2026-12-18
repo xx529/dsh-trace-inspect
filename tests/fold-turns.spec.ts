@@ -57,7 +57,8 @@ describe('foldTurns — boundaries', () => {
     expect(turn.inputPreview).toBe('hello')
     expect(turn.outputPreview).toBe('done')
     expect(turn.items.map((item) => item.kind)).toEqual(['input', 'tool', 'output'])
-    expect(turn.stepsCount).toBe(1)
+    // No step/end in this synthetic stream → no native steps (calls are separate).
+    expect(turn.stepsCount).toBe(0)
   })
 
   it('two sequential turns are separated', () => {
@@ -102,7 +103,7 @@ describe('foldTurns — boundaries', () => {
       ev('tool/result', 4, { callId: 'c3', error: { name: 'TimeoutError' } }),
     ])
     expect(turns).toHaveLength(1)
-    expect(turns[0].stepsCount).toBe(1)
+    expect(turns[0].stepsCount).toBe(0)
     expect(turns[0].callsCount).toBe(1)
     expect(stepsOf(turns[0])).toHaveLength(2)
     expect(stepsOf(turns[0])[1].kind).toBe('error')
@@ -197,7 +198,9 @@ describe('foldTurns — tool steps', () => {
       turnEnd(6, 1),
     ])
     expect(turns[0].items.map((item) => item.kind)).toEqual(['input', 'tool', 'tool', 'tool'])
-    expect(turns[0].stepsCount).toBe(3)
+    // Native steps come from step/end events, not from the number of tool rows.
+    expect(turns[0].stepsCount).toBe(0)
+    expect(turns[0].callsCount).toBe(3)
   })
 
   it('single tool/call stays a plain row', () => {

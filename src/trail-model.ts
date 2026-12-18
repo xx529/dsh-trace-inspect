@@ -11,9 +11,13 @@
  *                     injected `user/message` is a `context` item carrying its
  *                     producer (`source.kind`), presentation `form` and, for
  *                     `snapshot`, the named `sections` the model read.
- *   tool steps      = `tool/call` (+ `tool/result` error rows); every
- *                     `tool/result` is folded onto its step as TrailResult
+ *   tool calls      = `tool/call` (+ `tool/result` error rows); every
+ *                     `tool/result` is folded onto its call as TrailResult
  *                     content (append merges by seq / surfaceOp replace).
+ *   steps           = `step/end` events — the SAME authority as DSH's
+ *                     sessionStats projection (one per assistant model step;
+ *                     parallel tool calls in that step are still one step).
+ *                     `step/end` also supplies the distinct-turn count.
  *   orphan results  = `tool/result` with no matching `tool/call` → placeholder
  *                     row (`orphan: true`) instead of being dropped.
  *   tool groups     = consecutive tool/call steps (>=2) merged, broken by an
@@ -173,7 +177,7 @@ export interface TrailTurn {
   startedAt?: number
   endedAt?: number
   items: TurnItem[]
-  /** Tool steps = parallel batches (same assistant-step calls count once). */
+  /** Closed steps in this turn = `step/end` events (DSH sessionStats). */
   stepsCount: number
   /** Tool calls in this turn (`tool/call` rows only; error/orphan rows excluded). */
   callsCount: number
@@ -190,7 +194,9 @@ export interface TrailTurn {
 
 /** Aggregated step statistics (kept incrementally, not re-derived per pull). */
 export interface TrailStats {
-  /** Tool steps = parallel batches across the loaded window. */
+  /** Distinct turns carrying at least one closed step (`step/end`). */
+  turns: number
+  /** Closed steps in the loaded window = `step/end` events (DSH sessionStats). */
   total: number
   /** Tool calls across the loaded window (`tool/call` rows only). */
   calls: number
@@ -325,28 +331,6 @@ export function groupParallelItems(items: readonly TurnItem[]): TrailGroupedItem
 /** A real tool/call row (never an error-result or orphan placeholder row). */
 export function isToolCallStep(step: TrailStep): boolean {
   return step.kind === 'tool' && step.orphan !== true
-}
-
-/**
- * Count tool steps (= parallel batches) and tool calls in an item list using
- * the SAME grouping the detail body renders (groupParallelItems). Error rows,
- * orphan results and non-tool rows are rendered but counted in neither number.
- */
-export function countToolBatches(items: readonly TurnItem[]): { steps: number; calls: number } {
-  let steps = 0
-  let calls = 0
-  for (const entry of groupParallelItems(items)) {
-    if (entry.kind === 'group') {
-      steps += 1
-      calls += entry.group.steps.length
-      continue
-    }
-    if (entry.item.kind === 'tool' && isToolCallStep(entry.item.step)) {
-      steps += 1
-      calls += 1
-    }
-  }
-  return { steps, calls }
 }
 
 export function compact(value: string, max = PREVIEW_MAX): string {
@@ -576,10 +560,8 @@ interface Builder {
   items: TurnItem[]
   /** Tool calls seen (tool/call rows only). */
   callCount: number
-  /** Tool steps = parallel batches (incrementally maintained). */
+  /** Closed steps (`step/end`) in this turn. */
   stepCount: number
-  /** Identity of the previous tool call, for contiguous batch detection. */
-  lastCallIdentity: { turn: number; step: number } | null
   contexts: Array<{ seq: number; text: string; preview: string }>
   compactions: number
   compactionTokens: number
@@ -603,7 +585,6 @@ function newBuilder(turn: number | null): Builder {
     items: [],
     callCount: 0,
     stepCount: 0,
-    lastCallIdentity: null,
     contexts: [],
     compactions: 0,
     compactionTokens: 0,
@@ -614,32 +595,12 @@ function newBuilder(turn: number | null): Builder {
 
 function appendItem(builder: Builder, item: TurnItem): void {
   builder.items.push(item)
-  if (item.kind !== 'tool') {
-    // A non-tool row (input / output / context / compaction) ends any
-    // contiguous assistant-step run, exactly like parallelGroupsOf().
-    builder.lastCallIdentity = null
-    return
-  }
+  if (item.kind !== 'tool') return
   if (item.step.kind === 'error') builder.hasError = true
-  if (!isToolCallStep(item.step)) {
-    // Wire error rows and orphan results are result placeholders, not calls:
-    // they never count toward calls/steps and break a run.
-    builder.lastCallIdentity = null
-    return
-  }
+  if (!isToolCallStep(item.step)) return
+  // Calls only: the step count comes from `step/end` events, never from the
+  // number of tool rows (parallel calls share the assistant step's one step).
   builder.callCount += 1
-  const identity = assistantStepOf(item.step)
-  if (
-    identity !== null
-    && builder.lastCallIdentity !== null
-    && builder.lastCallIdentity.turn === identity.turn
-    && builder.lastCallIdentity.step === identity.step
-  ) {
-    // Same assistant step as the immediately preceding call → same batch.
-    return
-  }
-  builder.stepCount += 1
-  builder.lastCallIdentity = identity
 }
 
 /**
@@ -1198,6 +1159,11 @@ export function foldTurns(events: readonly SessionEventLike[]): TrailTurn[] {
         }
         break
       }
+      case 'step/end': {
+        const raw = data.turn
+        if (typeof raw === 'number') builderOf(raw).stepCount += 1
+        break
+      }
       case 'turn/end': {
         const raw = data.turn
         const target = typeof raw === 'number' ? builderOf(raw) : current
@@ -1338,6 +1304,10 @@ export function foldByUserBoundaries(events: readonly SessionEventLike[]): Trail
       continue
     }
     if (builder === null) continue
+    if (event.type === 'step/end') {
+      builder.stepCount += 1
+      continue
+    }
     if (event.type === 'assistant/message') {
       const message = data.message !== null && typeof data.message === 'object' ? data.message : {}
       const text = lastTextBlock((message as { content?: unknown }).content ?? data.content)
@@ -1412,8 +1382,11 @@ export class TrailFolder {
 
   private lastSeq = -1
   private total = 0
+  private turns = 0
   private calls = 0
   private failed = 0
+  /** Turn numbers that have at least one closed step (native `turns`). */
+  private readonly closedTurns = new Set<number>()
   private compactions = 0
   private compactionTokens = 0
   private compactionMs = 0
@@ -1519,6 +1492,7 @@ export class TrailFolder {
       .sort((a, b) => b[1] - a[1])
       .map(([name, count]) => ({ name, count }))
     return {
+      turns: this.turns,
       total: this.total,
       calls: this.calls,
       failed: this.failed,
@@ -1571,10 +1545,8 @@ export class TrailFolder {
   }
 
   private addStep(builder: Builder, item: TurnItem & { kind: 'tool' }): void {
-    const stepsBefore = builder.stepCount
     const callsBefore = builder.callCount
     appendItem(builder, item)
-    this.total += builder.stepCount - stepsBefore
     this.calls += builder.callCount - callsBefore
     // The healthy cluster mix counts tool CALLS only: error rows and orphan
     // results never enter it (and failed calls are pulled back out below).
@@ -1634,6 +1606,19 @@ export class TrailFolder {
           builder.items.unshift({ kind: 'input', seq: pending.seq, text: pending.text, preview: compact(pending.text), chars: pending.chars })
         }
         this.current = builder
+        this.markDirty(builder)
+        break
+      }
+      case 'step/end': {
+        const raw = data.turn
+        if (typeof raw !== 'number') break
+        const builder = this.builderOf(raw)
+        builder.stepCount += 1
+        this.total += 1
+        if (!this.closedTurns.has(raw)) {
+          this.closedTurns.add(raw)
+          this.turns += 1
+        }
         this.markDirty(builder)
         break
       }
@@ -1771,6 +1756,20 @@ export class TrailFolder {
       this.userActiveTurn = null
       return
     }
+    if (type === 'step/end') {
+      if (typeof data.turn === 'number') {
+        this.total += 1
+        if (!this.closedTurns.has(data.turn)) {
+          this.closedTurns.add(data.turn)
+          this.turns += 1
+        }
+      }
+      if (this.userActive !== null) {
+        this.userActive.stepCount += 1
+        this.userActiveTurn = null
+      }
+      return
+    }
     if (type === 'tool/call') {
       this.results.applyToolCall(this.userActive, data, seq, undefined)
       return
@@ -1810,6 +1809,8 @@ export class TrailFolder {
     this.pendingUser.length = 0
     this.pendingUser.push(...pending)
     this.total = 0
+    this.turns = 0
+    this.closedTurns.clear()
     this.calls = 0
     this.failed = 0
     this.compactions = 0

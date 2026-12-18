@@ -5,7 +5,7 @@
  * Object identity of closed turns is asserted separately (the React.memo win).
  */
 import { describe, expect, it } from 'vitest'
-import { countToolBatches, foldTurns, isToolCallStep, stepsOf, TrailFolder, type SessionEventLike, type TrailTurn } from '../src/trail-model'
+import { foldTurns, isToolCallStep, stepsOf, TrailFolder, type SessionEventLike, type TrailTurn } from '../src/trail-model'
 
 interface Ev {
   type: string
@@ -40,8 +40,9 @@ const toolError = (seq: number, callId: string): Ev => ev('tool/result', seq, {
 })
 
 /** Reference stats: derive from turns exactly like TrailTab does. */
-function referenceStats(turns: TrailTurn[]): { total: number; calls: number; failed: number; tools: Array<{ name: string; count: number }>; compactions: number; compactionTokens: number; compactionMs: number } {
+function referenceStats(turns: TrailTurn[]): { turns: number; total: number; calls: number; failed: number; tools: Array<{ name: string; count: number }>; compactions: number; compactionTokens: number; compactionMs: number } {
   let total = 0
+  let closedTurns = 0
   let calls = 0
   let failed = 0
   let compactions = 0
@@ -49,9 +50,11 @@ function referenceStats(turns: TrailTurn[]): { total: number; calls: number; fai
   let compactionMs = 0
   const byTool = new Map<string, number>()
   for (const turn of turns) {
-    const counts = countToolBatches(turn.items)
-    total += counts.steps
-    calls += counts.calls
+    total += turn.stepsCount
+    if (turn.stepsCount > 0) closedTurns += 1
+    for (const step of stepsOf(turn)) {
+      if (isToolCallStep(step)) calls += 1
+    }
     compactions += turn.compactions
     compactionTokens += turn.compactionTokens
     compactionMs += turn.compactionMs
@@ -63,6 +66,7 @@ function referenceStats(turns: TrailTurn[]): { total: number; calls: number; fai
     }
   }
   return {
+    turns: closedTurns,
     total,
     calls,
     failed,
@@ -106,7 +110,7 @@ describe('TrailFolder stats predicate (v0.10.36)', () => {
     for (const e of events) folder.push(e as unknown as SessionEventLike)
     // Old behaviour counted only kind === 'error' → this showed 0 failures while
     // the turn badge showed 1.
-    expect(folder.stats()).toEqual({ total: 1, calls: 1, failed: 1, tools: [], compactions: 0, compactionTokens: 0, compactionMs: 0 })
+    expect(folder.stats()).toEqual({ turns: 0, total: 0, calls: 1, failed: 1, tools: [], compactions: 0, compactionTokens: 0, compactionMs: 0 })
   })
 
   it('wire errors and isError results are counted the same way; error rows are not calls', () => {
@@ -126,9 +130,10 @@ describe('TrailFolder stats predicate (v0.10.36)', () => {
     const stats = folder.stats()
     expect(stats.failed).toBe(2)
     // Wire errors keep their v0.3.1 shape: the call row survives next to the
-    // error row. Steps/calls count the 3 tool/call rows only (the error row is
-    // a detail row, never an additional step or call).
-    expect(stats.total).toBe(3)
+    // error row. Native steps need step/end (absent here); calls count the 3
+    // tool/call rows only, and the error row is never an additional step/call.
+    expect(stats.turns).toBe(0)
+    expect(stats.total).toBe(0)
     expect(stats.calls).toBe(3)
     expect(stats.tools).toEqual([{ name: 'bash', count: 1 }, { name: 'mcp__figma__use_figma', count: 1 }])
     // 全部 chip counts tool calls; healthy clusters exclude failed calls/rows.
