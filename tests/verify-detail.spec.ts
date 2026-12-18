@@ -610,7 +610,7 @@ describe('D. append 合并、孤儿、统计口径', () => {
     expect(text!.length).toBeLessThanOrEqual(5)
   })
 
-  it('D3 孤儿 result 生成占位行、不崩、计入统计', () => {
+  it('D3 孤儿 result 生成占位行、不崩、不计入工具步数/调用', () => {
     const events: Ev[] = [
       user(1, 'go'),
       turnStart(2, 1),
@@ -623,8 +623,10 @@ describe('D. append 合并、孤儿、统计口径', () => {
     expect(step.orphan).toBe(true)
     expect(step.name).toBe('tool')
     expect(step.result?.text).toBe('lonely')
-    expect(folder.stats().total).toBe(1)
-    expect(turnsOf(events)[0]!.stepsCount).toBe(1)
+    expect(folder.stats().total).toBe(0)
+    expect(folder.stats().calls).toBe(0)
+    expect(turnsOf(events)[0]!.stepsCount).toBe(0)
+    expect(turnsOf(events)[0]!.callsCount).toBe(0)
   })
 
   it('D4 图片 + 文本 → result.kind = mixed，图片按 attachmentId 去重', () => {

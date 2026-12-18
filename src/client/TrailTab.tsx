@@ -40,7 +40,7 @@ import type {
   TrailTurn,
   TurnItem,
 } from '../trail-model'
-import { groupParallelItems, parallelGroupsOf, stepsOf } from '../trail-model'
+import { countToolBatches, groupParallelItems, parallelGroupsOf, stepsOf } from '../trail-model'
 import { detectLang, t, type Lang } from './locales'
 import {
   fetchToolDetail,
@@ -224,6 +224,11 @@ interface UiStrings {
   syncing: string
   syncFailed: string
   stepCount: (n: number) => string
+  /** Tool call count (`z 调用`): tool/call rows only, never non-tool events. */
+  callCount: (n: number) => string
+  /** Tooltip of the step / call counters. */
+  stepsLabel: string
+  callsLabel: string
   parallelGroups: (n: number) => string
   failCount: (n: number) => string
   calls: (n: number) => string
@@ -233,15 +238,17 @@ interface UiStrings {
   toolDist: string
   /** Trailing meta of a collapsed assistant message: how many chars are hidden. */
   charsLeft: (n: number) => string
-  shownAll: (turns: number, steps: number) => string
-  shownFiltered: (turns: number, steps: number) => string
+  shownAll: (turns: number, steps: number, calls: number) => string
+  shownFiltered: (turns: number, steps: number, calls: number) => string
+  /** Footer for non-tool row filters (injections / compactions). */
+  shownFilteredRows: (turns: number, rows: number) => string
   /**
    * Footer line while an earlier segment exists (v0.12.0): the counts describe
    * the LOADED window, never a silent total.
    */
-  shownRecent: (turns: number, steps: number) => string
+  shownRecent: (turns: number, steps: number, calls: number) => string
   /** Header / summary count while an earlier segment exists (v0.12.0). */
-  partialCount: (turns: number, steps: number) => string
+  partialCount: (turns: number, steps: number, calls: number) => string
   /** Load-earlier control (idle / busy). */
   loadEarlier: string
   loadingEarlier: string
@@ -283,6 +290,9 @@ const ZH_UI: UiStrings = {
   syncing: '只读 · 同步中…',
   syncFailed: '只读 · 同步失败',
   stepCount: (n) => `${n} 步`,
+  callCount: (n) => `${n} 调用`,
+  stepsLabel: '工具步骤数（同一助手步骤的并行调用算 1 步）',
+  callsLabel: '工具调用次数（只统计 tool/call，不含注入 / 压缩 / 输出等非工具事件）',
   parallelGroups: (n) => `${n} 个并行组`,
   failCount: (n) => `${n} 失败`,
   calls: (n) => `${n} 个调用`,
@@ -291,10 +301,11 @@ const ZH_UI: UiStrings = {
   totalDuration: '总时长',
   toolDist: '工具分布',
   charsLeft: (n) => `还有 ${groupThousands(n)} 字符`,
-  shownAll: (turns, steps) => `已显示全部 ${turns} 轮 · ${steps} 步`,
-  shownFiltered: (turns, steps) => `已筛选 ${turns} 轮 · ${steps} 步`,
-  shownRecent: (turns, steps) => `已加载最近 ${turns} 轮 · ${steps} 步`,
-  partialCount: (turns, steps) => `最近 ${turns} 轮 · ${steps} 步`,
+  shownAll: (turns, steps, calls) => `已显示全部 ${turns} 轮 ${steps} 步 ${calls} 调用`,
+  shownFiltered: (turns, steps, calls) => `已筛选 ${turns} 轮 ${steps} 步 ${calls} 调用`,
+  shownFilteredRows: (turns, rows) => `已筛选 ${turns} 轮 · ${rows} 条`,
+  shownRecent: (turns, steps, calls) => `已加载最近 ${turns} 轮 ${steps} 步 ${calls} 调用`,
+  partialCount: (turns, steps, calls) => `最近 ${turns} 轮 ${steps} 步 ${calls} 调用`,
   loadEarlier: '加载更早的历史',
   loadingEarlier: '正在加载更早历史…',
   searchLoadedOnly: (turns) => `搜索只覆盖已加载的最近 ${turns} 轮`,
@@ -327,6 +338,9 @@ const EN_UI: UiStrings = {
   syncing: 'Read-only · syncing…',
   syncFailed: 'Read-only · sync failed',
   stepCount: (n) => `${n} step${n === 1 ? '' : 's'}`,
+  callCount: (n) => `${n} call${n === 1 ? '' : 's'}`,
+  stepsLabel: 'Tool steps (parallel calls in one assistant step count as one step)',
+  callsLabel: 'Tool calls (tool/call rows only — no injections, compactions or other non-tool events)',
   parallelGroups: (n) => `${n} parallel group${n === 1 ? '' : 's'}`,
   failCount: (n) => `${n} failed`,
   calls: (n) => `${n} call${n === 1 ? '' : 's'}`,
@@ -335,10 +349,11 @@ const EN_UI: UiStrings = {
   totalDuration: 'Total duration',
   toolDist: 'Tool distribution',
   charsLeft: (n) => `${groupThousands(n)} more chars`,
-  shownAll: (turns, steps) => `Showing all ${turns} turns · ${steps} steps`,
-  shownFiltered: (turns, steps) => `Filtered to ${turns} turns · ${steps} steps`,
-  shownRecent: (turns, steps) => `Loaded the latest ${turns} turns · ${steps} steps`,
-  partialCount: (turns, steps) => `Latest ${turns} turns · ${steps} steps`,
+  shownAll: (turns, steps, calls) => `Showing all ${turns} turns ${steps} steps ${calls} calls`,
+  shownFiltered: (turns, steps, calls) => `Filtered to ${turns} turns ${steps} steps ${calls} calls`,
+  shownFilteredRows: (turns, rows) => `Filtered to ${turns} turns · ${rows} rows`,
+  shownRecent: (turns, steps, calls) => `Loaded the latest ${turns} turns ${steps} steps ${calls} calls`,
+  partialCount: (turns, steps, calls) => `Latest ${turns} turns ${steps} steps ${calls} calls`,
   loadEarlier: 'Load earlier history',
   loadingEarlier: 'Loading earlier history…',
   searchLoadedOnly: (turns) => `Search covers only the latest ${turns} loaded turns`,
@@ -691,11 +706,13 @@ const TurnRow = React.memo(function TurnRow(props: TurnRowProps): React.ReactEle
    * header badge counts what the turn did, not what the active chip shows.
    */
   const parallelGroups = React.useMemo(
-    () => (turn.stepsCount >= 2 ? parallelGroupsOf(turn.items) : []),
+    // A batch is visible whenever the turn made >= 2 tool calls (stepsCount now
+    // counts batches, so one parallel batch has stepsCount === 1).
+    () => (turn.callsCount >= 2 ? parallelGroupsOf(turn.items) : []),
     // Open-turn items are APPENDED in place (same array identity), so length is
     // the structural signal; closed turns keep a frozen items array.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [turn.stepsCount, turn.items.length],
+    [turn.callsCount, turn.items.length],
   )
   const parallelBadgeTitle = parallelGroups.length > 0
     ? (t(lang, 'parallelGroupsTitle') as (groups: number, calls: number) => string)(
@@ -1086,7 +1103,7 @@ const TurnRow = React.memo(function TurnRow(props: TurnRowProps): React.ReactEle
     onToggle(id)
   }, [id, onToggle])
 
-  const footParts = [ui.stepCount(turn.stepsCount)]
+  const footParts = [ui.stepCount(turn.stepsCount), ui.callCount(turn.callsCount)]
   if (parallelGroups.length > 0) footParts.push(ui.parallelGroups(parallelGroups.length))
   if (errorCount > 0) footParts.push(ui.failCount(errorCount))
   if (duration.length > 0) footParts.push(duration)
@@ -1164,8 +1181,13 @@ const TurnRow = React.memo(function TurnRow(props: TurnRowProps): React.ReactEle
             <span
               className="ttl-stepsNum"
               data-testid="ttl-steps-count"
-              title={t(lang, 'stepsLabel') as string}
+              title={ui.stepsLabel}
             >{ui.stepCount(turn.stepsCount)}</span>
+            <span
+              className="ttl-stepsNum ttl-callsNum"
+              data-testid="ttl-calls-count"
+              title={ui.callsLabel}
+            >{ui.callCount(turn.callsCount)}</span>
             <span className={`ttl-chevron${expanded ? ' ttl-chevronOpen' : ''}`} aria-hidden="true">{chevronIcon()}</span>
           </span>
         </button>
@@ -1306,29 +1328,35 @@ export function TrailTab(props: TrailTabProps): React.ReactElement | null {
     return turns.filter((turn) => stepsOf(turn).some((step) => stepMatches(step, filter, query)))
   }, [turns, filter, query, searchActive])
 
-  /** Steps actually shown under the current filters (the list footer count). */
-  const shownStepCount = React.useMemo(() => {
-    if (filter === 'all' && !searchActive) return stats.total
-    if (filter === 'inject') {
-      let count = 0
-      for (const turn of visibleTurns) {
-        for (const item of turn.items) if (item.kind === 'context') count += 1
-      }
-      return count
+  /**
+   * Steps / calls actually shown under the current filters (the list footer
+   * count). Steps use the SAME parallel-batch grouping the detail body renders
+   * (countToolBatches), so a filtered view and its footer agree.
+   */
+  const shownCounts = React.useMemo(() => {
+    if (filter === 'all' && !searchActive) return { steps: stats.total, calls: stats.calls }
+    if (filter === 'inject' || filter === 'compact') return null
+    let steps = 0
+    let calls = 0
+    for (const turn of visibleTurns) {
+      const matched = turn.items.filter((item) => item.kind === 'tool' && stepMatches(item.step, filter, query))
+      const counts = countToolBatches(matched)
+      steps += counts.steps
+      calls += counts.calls
     }
-    if (filter === 'compact') {
-      let count = 0
-      for (const turn of visibleTurns) {
-        for (const item of turn.items) if (item.kind === 'compaction') count += 1
-      }
-      return count
-    }
+    return { steps, calls }
+  }, [visibleTurns, filter, query, searchActive, stats.total, stats.calls])
+
+  /** Row count for the non-tool filters (injections / compactions). */
+  const shownRowCount = React.useMemo(() => {
+    if (filter !== 'inject' && filter !== 'compact') return 0
+    const kind = filter === 'inject' ? 'context' : 'compaction'
     let count = 0
     for (const turn of visibleTurns) {
-      for (const step of stepsOf(turn)) if (stepMatches(step, filter, query)) count += 1
+      for (const item of turn.items) if (item.kind === kind) count += 1
     }
     return count
-  }, [visibleTurns, filter, query, searchActive, stats.total])
+  }, [visibleTurns, filter])
 
   /** Latest event seq seen in the trail — the footer's sync watermark. */
   const latestSeq = React.useMemo(() => {
@@ -1840,8 +1868,8 @@ export function TrailTab(props: TrailTabProps): React.ReactElement | null {
         {turns.length === 0 && awaitingFirstRead
           ? ui.loadingCount
           : hasOlder
-            ? ui.partialCount(turns.length, stats.total)
-            : `${(t(lang, 'turnsCount') as (n: number) => string)(turns.length)} · ${ui.stepCount(stats.total)}`}
+            ? ui.partialCount(turns.length, stats.total, stats.calls)
+            : `${(t(lang, 'turnsCount') as (n: number) => string)(turns.length)} ${ui.stepCount(stats.total)} ${ui.callCount(stats.calls)}`}
       </span>
       <span className="ttl-headerSpacer" />
       <button
@@ -1947,8 +1975,8 @@ export function TrailTab(props: TrailTabProps): React.ReactElement | null {
         <div className="ttl-summaryTop">
           <span className="ttl-summaryStat">
             {hasOlder
-              ? ui.partialCount(turns.length, stats.total)
-              : `${ui.stepCount(stats.total)} · ${(t(lang, 'turnsCount') as (n: number) => string)(turns.length)}`}
+              ? ui.partialCount(turns.length, stats.total, stats.calls)
+              : `${(t(lang, 'turnsCount') as (n: number) => string)(turns.length)} ${ui.stepCount(stats.total)} ${ui.callCount(stats.calls)}`}
           </span>
           {/* v0.12.8: one-click 「全部展开 / 全部收起」 for the whole trail. */}
           <button
@@ -1994,7 +2022,7 @@ export function TrailTab(props: TrailTabProps): React.ReactElement | null {
           )
           : null}
         <div className="ttl-summaryFilters" role="group" data-testid="ttl-chips">
-          {chipButton('all', t(lang, 'filterAll') as string, stats.total)}
+          {chipButton('all', t(lang, 'filterAll') as string, stats.calls)}
           {overview.mix.map((entry) => mixChip(entry.kind, entry.count))}
           {stats.failed > 0 ? mixChip('alert', stats.failed) : null}
         </div>
@@ -2122,8 +2150,12 @@ export function TrailTab(props: TrailTabProps): React.ReactElement | null {
         ))}
         <div className="ttl-listFoot" data-testid="ttl-list-foot">
           {filter === 'all' && !searchActive
-            ? (hasOlder ? ui.shownRecent(turns.length, stats.total) : ui.shownAll(turns.length, stats.total))
-            : ui.shownFiltered(visibleTurns.length, shownStepCount)}
+            ? (hasOlder
+                ? ui.shownRecent(turns.length, stats.total, stats.calls)
+                : ui.shownAll(turns.length, stats.total, stats.calls))
+            : shownCounts === null
+              ? ui.shownFilteredRows(visibleTurns.length, shownRowCount)
+              : ui.shownFiltered(visibleTurns.length, shownCounts.steps, shownCounts.calls)}
         </div>
       </div>
     )

@@ -94,7 +94,7 @@ describe('foldTurns — boundaries', () => {
     expect(turns[1].inputPreview).toBe('two')
   })
 
-  it('fallback mode counts each tool/error step once (no double push)', () => {
+  it('fallback mode counts a tool call once; the error row stays a detail row only', () => {
     const turns = foldTurns([
       user(1, 'one'),
       assistant(2, 'resp1'),
@@ -102,7 +102,8 @@ describe('foldTurns — boundaries', () => {
       ev('tool/result', 4, { callId: 'c3', error: { name: 'TimeoutError' } }),
     ])
     expect(turns).toHaveLength(1)
-    expect(turns[0].stepsCount).toBe(2)
+    expect(turns[0].stepsCount).toBe(1)
+    expect(turns[0].callsCount).toBe(1)
     expect(stepsOf(turns[0])).toHaveLength(2)
     expect(stepsOf(turns[0])[1].kind).toBe('error')
   })
@@ -317,13 +318,14 @@ describe('foldTurns — tool steps', () => {
     expect(steps[0].result?.isError).toBe(false)
   })
 
-  it('a tool/result with no matching call becomes an orphan placeholder', () => {
+  it('a tool/result with no matching call becomes an orphan placeholder (not a call/step)', () => {
     const turns = foldTurns([
       user(1, 'x'), turnStart(2, 1),
       ev('tool/result', 3, { callId: 'missing', content: [{ type: 'text', text: 'body' }] }),
       turnEnd(4, 1),
     ])
-    expect(turns[0].stepsCount).toBe(1)
+    expect(turns[0].stepsCount).toBe(0)
+    expect(turns[0].callsCount).toBe(0)
     const step = stepsOf(turns[0])[0]
     expect(step.orphan).toBe(true)
     expect(step.result?.text).toBe('body')

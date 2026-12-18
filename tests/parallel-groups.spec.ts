@@ -14,6 +14,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import {
+  countToolBatches,
   foldTurns,
   groupParallelItems,
   parallelGroupsOf,
@@ -251,5 +252,72 @@ describe('groupParallelItems — render entries', () => {
     }
     // A leftover single call after slicing is a plain row.
     expect(groupParallelItems(all.slice(2))).toMatchObject([{ kind: 'item' }])
+  })
+})
+
+describe('step / call statistics — parallel batches (v0.12.21)', () => {
+  it('61 parallel calls in one assistant step count as 1 step and 61 calls', () => {
+    const calls = Array.from({ length: 61 }, (_, i) =>
+      call(3 + i, i < 40 ? 'bash' : i < 56 ? 'read' : 'edit', { turn: 1, step: 1 }, `c${3 + i}`),
+    )
+    const events = toEvents(turnWith(calls))
+    const turns = foldTurns(events)
+    expect(turns[0].stepsCount).toBe(1)
+    expect(turns[0].callsCount).toBe(61)
+    expect(parallelGroupsOf(turns[0].items)).toHaveLength(1)
+    expect(parallelGroupsOf(turns[0].items)[0].steps).toHaveLength(61)
+    expect(countToolBatches(turns[0].items)).toEqual({ steps: 1, calls: 61 })
+
+    const folder = new TrailFolder()
+    for (const event of events) folder.push(event)
+    const stats = folder.stats()
+    expect(stats.total).toBe(1)
+    expect(stats.calls).toBe(61)
+    expect(stats.tools.reduce((sum, tool) => sum + tool.count, 0)).toBe(61)
+  })
+
+  it('sequential batches in one turn each count as a step', () => {
+    const batch1 = Array.from({ length: 30 }, (_, i) =>
+      call(3 + i, 'bash', { turn: 1, step: 1 }, `c${3 + i}`),
+    )
+    const batch2 = Array.from({ length: 31 }, (_, i) =>
+      call(33 + i, 'read', { turn: 1, step: 2 }, `c${33 + i}`),
+    )
+    const events = toEvents(turnWith([...batch1, ...batch2]))
+    const turns = foldTurns(events)
+    expect(turns[0].stepsCount).toBe(2)
+    expect(turns[0].callsCount).toBe(61)
+    expect(countToolBatches(turns[0].items)).toEqual({ steps: 2, calls: 61 })
+
+    const folder = new TrailFolder()
+    for (const event of events) folder.push(event)
+    expect(folder.stats().total).toBe(2)
+    expect(folder.stats().calls).toBe(61)
+  })
+
+  it('non-tool events and error/orphan rows never count as calls or extra steps', () => {
+    const events = toEvents(turnWith([
+      call(3, 'bash', { turn: 1, step: 1 }),
+      call(4, 'read', { turn: 1, step: 1 }),
+      result(5, 'c3'),
+      result(6, 'c4'),
+      ev('user/message', 7, { content: 'injected', message: { source: { kind: 'time-context' } } }),
+      ev('assistant/message', 8, { message: { content: [{ type: 'text', text: 'mid' }] } }),
+      call(9, 'bash', { turn: 1, step: 2 }),
+      errorResult(10, 'c9', { turn: 1, step: 2 }),
+      ev('tool/result', 11, { callId: 'ghost', content: [{ type: 'text', text: 'orphan' }] }),
+      turnEnd(200, 1),
+    ]))
+    const turns = foldTurns(events)
+    // batch (2 calls) + single call (step 2) = 2 steps; 3 calls; the context,
+    // output, error row and orphan row are not calls and add no steps.
+    expect(turns[0].stepsCount).toBe(2)
+    expect(turns[0].callsCount).toBe(3)
+    expect(countToolBatches(turns[0].items)).toEqual({ steps: 2, calls: 3 })
+
+    const folder = new TrailFolder()
+    for (const event of events) folder.push(event)
+    expect(folder.stats().total).toBe(2)
+    expect(folder.stats().calls).toBe(3)
   })
 })

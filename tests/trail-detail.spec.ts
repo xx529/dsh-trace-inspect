@@ -13,7 +13,9 @@
  */
 import { describe, expect, it } from 'vitest'
 import {
+  countToolBatches,
   foldTurns,
+  isToolCallStep,
   stepsOf,
   TrailFolder,
   type SessionEventLike,
@@ -99,15 +101,18 @@ const rawReplace = (seq: number, callId: string, replacement: string, startSeq: 
 })
 
 /** Reference stats: derive from turns exactly like TrailTab does. */
-function referenceStats(turns: TrailTurn[]): { total: number; failed: number; tools: Array<{ name: string; count: number }>; compactions: number; compactionTokens: number; compactionMs: number } {
+function referenceStats(turns: TrailTurn[]): { total: number; calls: number; failed: number; tools: Array<{ name: string; count: number }>; compactions: number; compactionTokens: number; compactionMs: number } {
   let total = 0
+  let calls = 0
   let failed = 0
   let compactions = 0
   let compactionTokens = 0
   let compactionMs = 0
   const byTool = new Map<string, number>()
   for (const turn of turns) {
-    total += turn.stepsCount
+    const counts = countToolBatches(turn.items)
+    total += counts.steps
+    calls += counts.calls
     compactions += turn.compactions
     compactionTokens += turn.compactionTokens
     compactionMs += turn.compactionMs
@@ -115,11 +120,12 @@ function referenceStats(turns: TrailTurn[]): { total: number; failed: number; to
       // v0.10.36: the same predicate the rows / per-turn badge use.
       const isFailed = step.kind === 'error' || step.result?.isError === true
       if (isFailed) failed += 1
-      else byTool.set(step.name, (byTool.get(step.name) ?? 0) + 1)
+      else if (isToolCallStep(step)) byTool.set(step.name, (byTool.get(step.name) ?? 0) + 1)
     }
   }
   return {
     total,
+    calls,
     failed,
     tools: [...byTool.entries()].sort((a, b) => b[1] - a[1]).map(([name, count]) => ({ name, count })),
     compactions,
@@ -551,7 +557,9 @@ describe('tool/result — errors (§3.2)', () => {
     })
     expect(turns[0].hasError).toBe(true)
     expect(turns[0].status).toBe('error')
-    expect(turns[0].stepsCount).toBe(2)
+    // One tool/call = one step; the extra error row is a detail row only.
+    expect(turns[0].stepsCount).toBe(1)
+    expect(turns[0].callsCount).toBe(1)
   })
 
   it('registers the error row under the result seq so a replace hits it, not the tool call', () => {
@@ -738,7 +746,8 @@ describe('orphan results (§3.3)', () => {
     expect(steps[0].callId).toBe('no-such-call')
     expect(steps[0].args).toBe('')
     expect(steps[0].result?.text).toBe('orphan body')
-    expect(turns[0].stepsCount).toBe(1)
+    expect(turns[0].stepsCount).toBe(0)
+    expect(turns[0].callsCount).toBe(0)
     expect(turns[0].hasError).toBe(false)
   })
 

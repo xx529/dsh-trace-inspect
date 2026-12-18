@@ -173,7 +173,10 @@ export interface TrailTurn {
   startedAt?: number
   endedAt?: number
   items: TurnItem[]
+  /** Tool steps = parallel batches (same assistant-step calls count once). */
   stepsCount: number
+  /** Tool calls in this turn (`tool/call` rows only; error/orphan rows excluded). */
+  callsCount: number
   /** Number of injected system-reminders / steering for this turn (not rendered). */
   contextCount: number
   /** Completed compactions folded into this turn (`compaction/summary` rows). */
@@ -187,7 +190,10 @@ export interface TrailTurn {
 
 /** Aggregated step statistics (kept incrementally, not re-derived per pull). */
 export interface TrailStats {
+  /** Tool steps = parallel batches across the loaded window. */
   total: number
+  /** Tool calls across the loaded window (`tool/call` rows only). */
+  calls: number
   failed: number
   tools: Array<{ name: string; count: number }>
   /** Completed compactions in the loaded window (all `compaction/summary`s). */
@@ -314,6 +320,33 @@ export function groupParallelItems(items: readonly TurnItem[]): TrailGroupedItem
     index += 1
   }
   return out
+}
+
+/** A real tool/call row (never an error-result or orphan placeholder row). */
+export function isToolCallStep(step: TrailStep): boolean {
+  return step.kind === 'tool' && step.orphan !== true
+}
+
+/**
+ * Count tool steps (= parallel batches) and tool calls in an item list using
+ * the SAME grouping the detail body renders (groupParallelItems). Error rows,
+ * orphan results and non-tool rows are rendered but counted in neither number.
+ */
+export function countToolBatches(items: readonly TurnItem[]): { steps: number; calls: number } {
+  let steps = 0
+  let calls = 0
+  for (const entry of groupParallelItems(items)) {
+    if (entry.kind === 'group') {
+      steps += 1
+      calls += entry.group.steps.length
+      continue
+    }
+    if (entry.item.kind === 'tool' && isToolCallStep(entry.item.step)) {
+      steps += 1
+      calls += 1
+    }
+  }
+  return { steps, calls }
 }
 
 export function compact(value: string, max = PREVIEW_MAX): string {
@@ -541,7 +574,12 @@ interface Builder {
   output: string
   outputSeq: number | null
   items: TurnItem[]
-  steps: TrailStep[]
+  /** Tool calls seen (tool/call rows only). */
+  callCount: number
+  /** Tool steps = parallel batches (incrementally maintained). */
+  stepCount: number
+  /** Identity of the previous tool call, for contiguous batch detection. */
+  lastCallIdentity: { turn: number; step: number } | null
   contexts: Array<{ seq: number; text: string; preview: string }>
   compactions: number
   compactionTokens: number
@@ -563,7 +601,9 @@ function newBuilder(turn: number | null): Builder {
     output: '',
     outputSeq: null,
     items: [],
-    steps: [],
+    callCount: 0,
+    stepCount: 0,
+    lastCallIdentity: null,
     contexts: [],
     compactions: 0,
     compactionTokens: 0,
@@ -574,10 +614,32 @@ function newBuilder(turn: number | null): Builder {
 
 function appendItem(builder: Builder, item: TurnItem): void {
   builder.items.push(item)
-  if (item.kind === 'tool') {
-    builder.steps.push(item.step)
-    if (item.step.kind === 'error') builder.hasError = true
+  if (item.kind !== 'tool') {
+    // A non-tool row (input / output / context / compaction) ends any
+    // contiguous assistant-step run, exactly like parallelGroupsOf().
+    builder.lastCallIdentity = null
+    return
   }
+  if (item.step.kind === 'error') builder.hasError = true
+  if (!isToolCallStep(item.step)) {
+    // Wire error rows and orphan results are result placeholders, not calls:
+    // they never count toward calls/steps and break a run.
+    builder.lastCallIdentity = null
+    return
+  }
+  builder.callCount += 1
+  const identity = assistantStepOf(item.step)
+  if (
+    identity !== null
+    && builder.lastCallIdentity !== null
+    && builder.lastCallIdentity.turn === identity.turn
+    && builder.lastCallIdentity.step === identity.step
+  ) {
+    // Same assistant step as the immediately preceding call → same batch.
+    return
+  }
+  builder.stepCount += 1
+  builder.lastCallIdentity = identity
 }
 
 /**
@@ -1058,7 +1120,8 @@ function finishBuilder(builder: Builder, index: number, boundarySeq: number): Tr
     ...(builder.startedAt !== undefined ? { startedAt: builder.startedAt } : {}),
     ...(builder.endedAt !== undefined ? { endedAt: builder.endedAt } : {}),
     items: builder.items,
-    stepsCount: builder.steps.length,
+    stepsCount: builder.stepCount,
+    callsCount: builder.callCount,
     contextCount: builder.contexts.length,
     compactions: builder.compactions,
     compactionTokens: builder.compactionTokens,
@@ -1349,6 +1412,7 @@ export class TrailFolder {
 
   private lastSeq = -1
   private total = 0
+  private calls = 0
   private failed = 0
   private compactions = 0
   private compactionTokens = 0
@@ -1456,6 +1520,7 @@ export class TrailFolder {
       .map(([name, count]) => ({ name, count }))
     return {
       total: this.total,
+      calls: this.calls,
       failed: this.failed,
       tools,
       compactions: this.compactions,
@@ -1506,9 +1571,16 @@ export class TrailFolder {
   }
 
   private addStep(builder: Builder, item: TurnItem & { kind: 'tool' }): void {
+    const stepsBefore = builder.stepCount
+    const callsBefore = builder.callCount
     appendItem(builder, item)
-    this.total += 1
-    this.byTool.set(item.step.name, (this.byTool.get(item.step.name) ?? 0) + 1)
+    this.total += builder.stepCount - stepsBefore
+    this.calls += builder.callCount - callsBefore
+    // The healthy cluster mix counts tool CALLS only: error rows and orphan
+    // results never enter it (and failed calls are pulled back out below).
+    if (isToolCallStep(item.step)) {
+      this.byTool.set(item.step.name, (this.byTool.get(item.step.name) ?? 0) + 1)
+    }
     this.syncFailed(item.step)
     this.markDirty(builder)
   }
@@ -1526,6 +1598,9 @@ export class TrailFolder {
     if (before === now) return
     this.failedState.set(step, now)
     this.failed += now ? 1 : -1
+    // Only real tool calls belong to the healthy tool mix; error rows and
+    // orphan placeholders are represented by `failed` alone.
+    if (!isToolCallStep(step)) return
     const count = this.byTool.get(step.name) ?? 0
     const next = now ? Math.max(0, count - 1) : count + 1
     if (next === 0) this.byTool.delete(step.name)
@@ -1735,6 +1810,7 @@ export class TrailFolder {
     this.pendingUser.length = 0
     this.pendingUser.push(...pending)
     this.total = 0
+    this.calls = 0
     this.failed = 0
     this.compactions = 0
     this.compactionTokens = 0
