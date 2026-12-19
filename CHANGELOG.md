@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.12.23] - 2026-12-19
+
+### Changed
+
+- **适配 DSH 0.3.0-rc.3 的工具注册表**（`desc-inject` 工具审计）：
+  - DSH 0.3.0 移除了 `ctx.tools.definitions()` / `view()` / `schemas()` / `resolve()` / `executable()` 与 `register(tool, { when })` 的第二参数。插件改为直接读取 `tools.layers` 层表（global / 祖先层 / agent 自身层，以及 0.3 新增的 `includes` included registry 与 `restrictions`），在没有层表的 Host 上回退到 `tools.getAll(scope)` / `get(name, scope)` 与 0.2.x 的 `definitions()/view()`。
+  - **0.3.0 的条件工具可见性改为按 Agent 镜像**：`AgentToolRegistry` 以 `set(agent, names)` 控制每个 Agent 可见的工具，且不发出 `tools/change`；插件在同 Agent 的 `session/event` 与 `tools/change` 时重新对账，只对当前 Agent 真正可见的源工具建影子。源工具被 `set()` 撤下、被 `tools.restrict()` 屏蔽、被删除或被替换时，对应影子同步收回/重建，不再把条件工具泄漏给其他会话或绕过限制。
+  - 0.3.0 的影子注册改为单参数 `register(definition)`（不再传已移除的 `{ when }`）；0.2.x 仍从层表/`view()` 读取并保留源注册的 `when` 门。
+  - 顺带修复旧有边界：注册后才施加的 `tools.restrict()` 现在也会收回已注入的影子（0.2.x/0.3.0 同一套层表可见性计算）。
+- **版本与引擎声明**：`package.json` 新增 `engines.dsh: "<0.4.0"`（明确覆盖 0.3.0-rc.3 与 0.3.0 正式版，保留原先无 DSH 下界的有效范围）；`peerDependencies.react` 放宽为 `^18.2.0 || ^19.0.0` 以匹配 0.3.0 的 React 19 客户端基线（无新增运行时依赖）。
+- 版本号递增到 `0.12.23`（按仓库 tag 惯例 patch 递增）。
+
+### Verification
+
+- 新增 `tests/desc-inject-rc3.spec.ts`（7 例）：0.3.0 接口面无 `definitions/view/schemas`、单参数影子注册、`AgentToolRegistry` 按 Agent 可见与撤下、`tools.restrict()` 收回/恢复、agent 自身层就地装饰、源定义替换重建、注入参数剥离。
+- 全量 **721 例 / 27 文件**通过；`pnpm typecheck` 0；`pnpm build` + bundle 契约自检通过。
+- 真实 DSH 0.3.0-rc.3 注册表探针（临时目录 `/tmp/dsh-rc3-probe`：下载 `@deepseek-ai/dsh-tools@0.3.0-rc.3` + `@deepseek-ai/dsh-scope@0.3.0-rc.3` + `@deepseek-ai/cordis@4.2.1`，未触碰本机 DSH 安装或 `~/.dsh` profile）：真实 `ToolsService` + `NativeToolRegistry` + `AgentToolRegistry` + `tools.restrict()` 下 **12/12 通过**（全局插件工具装饰、条件工具只对目标 Agent 可见且撤下即收回、限制收回/恢复、per-agent 工具就地装饰、`description` 剥离、`/desc-inject status`、移除 API 确实不存在）。
+- 版本门禁：用 rc3 的 `@deepseek-ai/dsh-app-boot@0.3.0-rc.3` 的 `evaluatePluginCompatibility(package.json)` 实测（runtime `0.3.0-rc.3`）返回 `undefined`（兼容）；`engines.dsh: "<0.4.0"` 对 `0.3.0-rc.3` 与 `0.3.0` 均判兼容。
+- 旧线回归：用真实 `@deepseek-ai/dsh-tools@0.2.2-rc.3` 注册表探针验证 **9/9 通过**（全局工具装饰、影子保留源 `when` 门且非指挥官会话仍不可见、注册后施加/撤销 `tools.restrict()` 的收回与恢复、per-agent 工具就地装饰、`description` 剥离、`/desc-inject status`）。
+- 统一隔离 profile 实机验证（2026-12-19 第 2 轮）：临时 Node 24.22.3 + 临时 `@deepseek-ai/dsh@0.3.0-rc.3` + 临时 DSH_HOME/profile（辅助 `dsh-better-sidebar@0.35.1` 用于打开右侧栏页签；未触碰当前 desktop profile、本机 DSH 安装或 `~/.dsh`）：使用已安装的 `lib/desc-inject.js` 在真实 rc3 `ToolsService` + `AgentToolRegistry` 下 **12/12 通过**；右侧栏「轮次轨迹」页签实际渲染当前会话轮次（1 轮 1 步）且无控制台错误；Host 路由受保护（未认证 401 / 缺 `sessionId` 400 / 未绑定会话 404）；profile 无 `compatibility.json` 豁免且版本门禁通过。
+- rc3 对照：rc3 与 rc4 的 `@deepseek-ai/dsh-tools` 源码、rc3 `dsh-app-boot` 兼容性实现与升级指南索引一致，前轮 rc4 评估的 P1 项在 rc3 同样存在，本轮按 rc3 实际接口修复。
+
 ## [0.12.22] - 2026-12-18
 
 ### Fixed

@@ -1,6 +1,6 @@
 # 工具审计的注入范围：按注册来源判定（provenance）
 
-版本：dsh-trace-inspect 0.12.20（0.12.17 初版，0.12.20 修正 MCP 协议工具分类）· 宿主：DSH 0.2.2-rc.3 · 2026-12-17
+版本：dsh-trace-inspect 0.12.23（0.12.17 初版，0.12.20 修正 MCP 协议工具分类，0.12.23 适配 DSH 0.3.0-rc.3）· 宿主：DSH 0.3.0-rc.3 / 0.2.2-rc.3 · 2026-12-19
 
 ## 为什么改
 
@@ -14,7 +14,7 @@
 
 ## 判定模型
 
-宿主 `tools` 服务本身没有 owner/provenance 字段：注册表每项只有 `{ definition, when }`，`schemas()` 只回 `{ name, description, parameters }`。因此来源只能在注册发生的**同步窗口**里旁路观测。本插件组合三路信号：
+宿主 `tools` 服务本身没有 owner/provenance 字段：DSH 0.2.x 注册表每项是 `{ definition, when }`；DSH 0.3.0 起每项是 `definition`，层表新增 included registry 与 `restrictions`，同时移除了 `when` 与 `definitions()/view()/schemas()/resolve()/executable()`。因此来源只能在注册发生的**同步窗口**里旁路观测。本插件组合三路信号：
 
 ### 1. Cordis `internal/get` 访问栈（首选）
 
@@ -36,7 +36,7 @@
 | `scoped` | agent 的祖先组（Agent preset 挂载点） | 按来源；未知按 native |
 | `agent` | agent 自身层（per-agent MCP 服务器 / agent 插件） | 始终审计 |
 
-层表不受 `tools.restrict()` 影响，所以对账不会因为权限屏蔽而抖。
+层表的注册表（`tools`）不受 `tools.restrict()` 影响，来源跟踪仍按它记名；而**可见性**判断从 0.12.23 起显式应用层表里的 `restrictions` 与 included registry（见下节），所以限制不会让对账漏收回影子。
 
 ### 分类规则（`src/desc-inject/provenance.ts`）
 
@@ -58,6 +58,21 @@
 顺序：**MCP 协议工具硬排除**（`list_mcp_resources` / `list_mcp_resource_templates` / `read_mcp_resource` 永不注入，优先级高于 `prefixes` 与 `unknownOrigin`）→ schema 可扩展（object 根、无同名 `description`）→ `excludePrefixes` → `prefixes` → 来源（host=false / plugin=true）→ 层（agent=true）→ `unknownOrigin`（默认 `native`）。
 
 协议工具的名字硬排除是第二道防线：即使来源观测失败落在 `unknown`、注册在 agent 自身层、或配置了 `prefixes` / `unknownOrigin: plugin`，也不会再给这三个共享工具建影子或就地装饰，因此不会阻塞 per-agent MCP resource provider 的注册。
+
+## DSH 0.3.0-rc.3 适配（0.12.23）
+
+0.3.0 移除了 `tools.definitions()`、`tools.view()`、`tools.schemas()`、`resolve()`、`executable()` 与 `register(tool, { when })` 的 `when` 参数。旧实现对账直接调用 `definitions()`/`view()`，在这些接口移除后无法注册影子、命令路径会报错。现在：
+
+- **可见性从层表重算**：插件排除自己的影子后，按 Host 自身规则计算每个 Agent 可见的源定义——先合并 `layers.global` 与祖先层的注册及 `includes`（included registry 的 `getAll(agent)`，因此 `AgentToolRegistry.set(agent, names)` 的按 Agent 集合生效），再应用链上所有层的 `restrictions`（`allow`/`deny`），最后用 Agent 自身层覆盖（自身层豁免 restriction）。
+- **影子跟随可见性**：只对当前 Agent 真正可见的插件工具建影子；源工具被 `AgentToolRegistry` 撤下、被 `tools.restrict()` 屏蔽、被删除或被替换时，影子同步 dispose/重建。这样条件工具不会泄漏到其他会话，也不会绕过 `tools.restrict()`。
+- **`when` 门**：0.2.x 仍从层表/`view()` 读取并带给影子；0.3.0 的源定义没有 `when`，影子以单参数 `register(definition)` 注册。
+- **同步时机**：`tools/change` 覆盖注册变化与 `tools.restrict()`；`AgentToolRegistry.set()` 本身不发 `tools/change`，所以 0.3.0 上还在 `session/event` 时同步该会话的 live Agent（预设切换、plan mode、会话状态变化等条件输入的常见来源）。
+- **回退**：没有 `layers` 的 Host 在 0.3.0 上用 `tools.getAll(scope)`/`get(name, scope)`，在 0.2.x 上用 `definitions()/view()`；此时若名字已在 Agent 自身层，注册影子撞名后回退为就地装饰（真实 0.2.2/0.3.0 Host 都暴露层表）。
+- **元数据**：`engines.dsh` 为 `"<0.4.0"`（覆盖 `0.3.0-rc.3` 与 `0.3.0`，保留原先无 DSH 下界的有效范围）；`peerDependencies.react` 为 `^18.2.0 || ^19.0.0`（0.3.0 客户端为 React 19）。
+
+验证（2026-12-19，临时目录，未触碰本机安装或 profile）：真实 `@deepseek-ai/dsh-tools@0.3.0-rc.3` 的 `ToolsService` + `NativeToolRegistry` + `AgentToolRegistry` + `tools.restrict()` 探针 **12/12 通过**（全局工具装饰、条件工具只对目标 Agent 可见且撤下即收回、restriction 收回/恢复、per-agent 工具就地装饰、`description` 剥离、`/desc-inject status`、移除 API 确实不存在）；rc3 的 `@deepseek-ai/dsh-app-boot@0.3.0-rc.3` 的 `evaluatePluginCompatibility(package.json)` 返回兼容。rc3 与 rc4 的 `@deepseek-ai/dsh-tools` 源码、`dsh-app-boot` 兼容性实现和 upgrade-guide 索引一致，前轮对 rc4 的 P1 评估在 rc3 同样成立。
+
+隔离 profile 实机复验（2026-12-19 统一第 2 轮，临时 Node 24.22.3 + 临时 `@deepseek-ai/dsh@0.3.0-rc.3` + 临时 DSH_HOME/profile，未触碰当前 desktop profile 或 `~/.dsh`）：已安装的 `lib/desc-inject.js` 在真实 rc3 `ToolsService` + `AgentToolRegistry` 探针下 **12/12 通过**；右侧栏「轮次轨迹」页签实际渲染当前会话轮次且无控制台错误（辅助 `dsh-better-sidebar@0.35.1`）；`/trace-inspect/api/events` 未认证 401、带 cookie 缺 `sessionId` 返回 400，`tool-audit` 路由已挂载（未绑定会话 404）。
 
 ## 激活顺序：为什么 `agents` 改为懒加载
 
@@ -86,8 +101,8 @@
    - 同层/后续插入但只依赖 `tools` 的插件：通过「只静态依赖 `tools` + 懒加载 `agents`」把本插件的监听尽量提前，已用真实 headless 端到端覆盖（见上节）。真正排在本插件 bundle 行之前、且先于 tools 服务就绪的插件仍可能落到 unknown。
 2. **`unknownOrigin: plugin` 会连早期宿主工具一起审计**（探针 D4），这是用户显式选择的取舍。
 3. **缓存 `ctx.tools` 引用 + 未命名包装帧**：`internal/get` 不刷新，注册栈里的包装帧可能不是 `register` 命名；`combineOrigins` 的 host-wins 规则会把这种注册按宿主处理（宁可漏，不可错）。已知包装器（dsh-context 的 `l`）在实测中由 `internal/get` 正常覆盖。
-4. **旧 Host 没有 `internal/get` / `tools.layers`**：分别退回注册栈 / `definitions()` 可见集；per-agent 工具仍按 agent 层（或 unknown+agent→plugin）审计。
-5. **注册后才施加的 `tools.restrict()`**：影子位于 agent 自身层，restriction 不会收回已注入的影子；0.12.16 已记录的既存边界，未在此版本改变。
+4. **旧 Host 没有 `internal/get` / `tools.layers`**：分别退回注册栈 / 公开可见集（0.2.x 用 `definitions()`，0.3.0 用 `getAll()`/`get()`）；没有层表时无法看穿自己的影子，可见性降级为尽力而为，撞到 Agent 自身层注册时回退就地装饰。真实 0.2.2/0.3.0 Host 都暴露层表。
+5. **注册后才施加的 `tools.restrict()`**：0.12.23 起对账会按层表重算“没有影子时该 Agent 能看到什么”，源工具被 restriction 屏蔽后对应影子会被收回；撤销 restriction 后在下一次 `tools/change`/`session/event` 重新注入（0.2.x 与 0.3.0 同一套计算）。
 6. **`description` 同名参数**：任何工具只要自身已有 `description` 属性就跳过（`bash` 等）。
 
 ## 证据

@@ -18,9 +18,21 @@
  * Implementation: per-agent SCOPED shadow registrations. The global definitions
  * are never touched; a shadow copies one definition, adds the parameter to its
  * schema, and delegates `execute` to the global definition after stripping.
- * A shadow keeps the source registration's `when` gate, because a scoped
- * registration would otherwise drop it and expose a conditionally visible tool
- * (dsh-commander registers its tools globally with `when: commanderOnly`).
+ *
+ * Two Host lines are supported:
+ *   - DSH <= 0.2.x: a shadow keeps the source registration's `when` gate,
+ *     because a scoped registration would otherwise drop it and expose a
+ *     conditionally visible tool (dsh-commander registers its tools globally
+ *     with `when: commanderOnly`).
+ *   - DSH 0.3.0+: `when` and `definitions()/view()` are gone. Conditional
+ *     tools are contributed per Agent by an AgentToolRegistry or removed by
+ *     `tools.restrict()`, so the live layer tables are read directly to see
+ *     what each Agent would see without our shadows. A shadow is only created
+ *     while the built-in registration is visible to that Agent, and it is
+ *     disposed when the source disappears or is restricted away. Visibility
+ *     can change without `tools/change` (an AgentToolRegistry is updated with
+ *     `set(agent, names)`), so live agents also reconcile on `session/event`.
+ *
  * `tools/change` reconciles synchronously, so a tool (or MCP server) that
  * appears mid-conversation is decorated before the next step assembles.
  * The agent's visible definitions include our own shadows, so reconciliation
@@ -110,8 +122,29 @@ interface ToolsViewLike {
 interface ToolLayerLike {
   readonly tools?: {
     has?(name: string): boolean
+    get?(name: string): unknown
     entries?(): Iterable<[string, unknown]>
   }
+  /** DSH 0.3.0+: registries included in this scope (for example AgentToolRegistry). */
+  readonly includes?: {
+    values?(): Iterable<ToolIncludeSourceLike>
+  }
+  /** DSH 0.2/0.3: compiled `allow`/`deny` restrictions of this scope. */
+  readonly restrictions?: {
+    values?(): Iterable<ToolRestrictionLike>
+  }
+}
+
+/** One included registry's read face (DSH 0.3.0+). */
+interface ToolIncludeSourceLike {
+  get?(name: string, scope?: unknown): ToolDefinitionLike | undefined
+  getAll?(scope?: unknown): readonly ToolDefinitionLike[]
+}
+
+/** One compiled restriction table (DSH 0.2/0.3). */
+interface ToolRestrictionLike {
+  allow?: unknown
+  deny?: unknown
 }
 
 /**
@@ -145,8 +178,17 @@ interface AgentLike {
 }
 
 interface ToolsServiceLike {
-  definitions(scope?: unknown): readonly ToolDefinitionLike[]
-  /** Optional: the live view carries the activation gate that `definitions()` omits. */
+  /**
+   * DSH 0.3.0+ root-registry reads. `getAll(agent)` lists the entries the
+   * Agent's selected root offers; `get(name, agent)` resolves one entry.
+   * `definitions()`/`schemas()`/`view()`/`resolve()`/`executable()` were
+   * removed in 0.3.0.
+   */
+  get?(name: string, scope?: unknown): ToolDefinitionLike | undefined
+  getAll?(scope?: unknown): readonly ToolDefinitionLike[]
+  /** DSH <= 0.2.x visible-definition read. */
+  definitions?(scope?: unknown): readonly ToolDefinitionLike[]
+  /** DSH <= 0.2.x live view carrying the `when` gate `definitions()` omits. */
   view?(scope?: unknown): ToolsViewLike | undefined
   /** Optional: layer tables separate native preset tools from plugin tools. */
   layers?: ToolsLayersLike
@@ -228,6 +270,100 @@ function decorateInPlace(definition: ToolDefinitionLike): { definition: ToolDefi
       definition.execute = originalExecute
       if (typeof originalSafe === 'function') definition.isConcurrencySafe = originalSafe
     },
+  }
+}
+
+/** One visible registration as the layer tables present it. */
+interface VisibleEntry {
+  definition: ToolDefinitionLike
+  when?: ActivationWhen
+  layer: ToolLayerKind
+}
+
+/** One layer table entry: DSH 0.3 stores a definition, DSH 0.2 stores `{ definition, when }`. */
+function registrationOf(value: unknown): { definition: ToolDefinitionLike; when?: ActivationWhen } | undefined {
+  if (value === null || typeof value !== 'object') return undefined
+  const record = value as Record<string, unknown>
+  const nested = record.definition
+  if (nested !== null && typeof nested === 'object'
+    && typeof (nested as { name?: unknown }).name === 'string'
+    && typeof (nested as { execute?: unknown }).execute === 'function') {
+    return {
+      definition: nested as ToolDefinitionLike,
+      ...typeof record.when === 'function' ? { when: record.when as ActivationWhen } : {},
+    }
+  }
+  if (typeof record.name === 'string' && typeof record.execute === 'function') {
+    return {
+      definition: value as ToolDefinitionLike,
+      ...typeof record.when === 'function' ? { when: record.when as ActivationWhen } : {},
+    }
+  }
+  return undefined
+}
+
+/** Whether a compiled restriction set contains a tool name. */
+function restrictionHas(set: unknown, name: string): boolean {
+  if (set === null || set === undefined) return false
+  if (typeof (set as { has?: unknown }).has === 'function') {
+    return (set as { has(value: string): boolean }).has(name)
+  }
+  return Array.isArray(set) && set.includes(name)
+}
+
+/** Whether one layer's `allow`/`deny` restrictions admit an inherited name. */
+function layerAdmits(layer: ToolLayerLike | undefined, name: string): boolean {
+  let restrictions: Iterable<ToolRestrictionLike>
+  try {
+    restrictions = layer?.restrictions?.values?.() ?? []
+  } catch {
+    return true
+  }
+  for (const restriction of restrictions) {
+    if (restriction === null || typeof restriction !== 'object') continue
+    if (restriction.allow !== undefined && !restrictionHas(restriction.allow, name)) return false
+    if (restriction.deny !== undefined && restrictionHas(restriction.deny, name)) return false
+  }
+  return true
+}
+
+/**
+ * Collect one layer's own registrations and included-registry entries for a
+ * viewing scope. Includes read per-scope, so an AgentToolRegistry only yields
+ * the tools added for this Agent. Every call is best-effort: malformed/absent
+ * tables on another Host line must not break the audit.
+ */
+function collectLayerEntries(
+  layer: ToolLayerLike | undefined,
+  scope: unknown,
+  out: Map<string, { definition: ToolDefinitionLike; when?: ActivationWhen }>,
+): void {
+  if (layer === undefined) return
+  try {
+    for (const [name, value] of layer.tools?.entries?.() ?? []) {
+      const registration = registrationOf(value)
+      if (registration !== undefined) out.set(name, registration)
+    }
+  } catch {
+    /* layer introspection is best-effort */
+  }
+  try {
+    for (const source of layer.includes?.values?.() ?? []) {
+      let definitions: readonly ToolDefinitionLike[] | undefined
+      try {
+        definitions = source.getAll?.(scope)
+      } catch {
+        continue
+      }
+      if (!Array.isArray(definitions)) continue
+      for (const definition of definitions) {
+        if (definition !== null && typeof definition === 'object' && typeof definition.name === 'string') {
+          out.set(definition.name, { definition })
+        }
+      }
+    }
+  } catch {
+    /* includes are a DSH 0.3.0+ table */
   }
 }
 
@@ -321,87 +457,260 @@ export function apply(ctx: HostContextLike, config: DescInjectConfig = {}): void
     }
   }
 
+  /** Whether this Host exposes the DSH 0.3.0+ root-registry reads. */
+  const hasRegistryRead = typeof ctx.tools.getAll === 'function' && typeof ctx.tools.get === 'function'
+
   /**
    * Every registered name across the deployment and scoped layers. Layer
    * tables are restriction-independent, so the snapshot does not shrink when
-   * a preset or capability policy denies a tool.
+   * a preset or capability policy denies a tool. On DSH 0.3.0+ included
+   * registries are included too, and the public root reads cover hosts whose
+   * layer tables are not enumerable.
    */
   const registeredNames = (): Set<string> => {
     const names = new Set<string>()
     const layers = registryLayers()
+    const addLayerNames = (layer: ToolLayerLike | undefined): void => {
+      if (layer === undefined) return
+      try {
+        for (const [name] of layer.tools?.entries?.() ?? []) names.add(name)
+      } catch {
+        /* layer introspection is best-effort */
+      }
+      try {
+        for (const source of layer.includes?.values?.() ?? []) {
+          let definitions: readonly ToolDefinitionLike[] | undefined
+          try {
+            definitions = source.getAll?.()
+          } catch {
+            continue
+          }
+          if (!Array.isArray(definitions)) continue
+          for (const definition of definitions) {
+            if (definition !== null && typeof definition === 'object' && typeof definition.name === 'string') {
+              names.add(definition.name)
+            }
+          }
+        }
+      } catch {
+        /* includes are a DSH 0.3.0+ table */
+      }
+    }
     if (layers !== undefined) {
-      for (const [name] of layers.global?.tools?.entries?.() ?? []) names.add(name)
+      addLayerNames(layers.global)
       let scoped: Iterable<ToolLayerLike> = []
       try {
         scoped = layers.scoped?.values?.() ?? []
       } catch {
         scoped = []
       }
-      for (const layer of scoped) for (const [name] of layer?.tools?.entries?.() ?? []) names.add(name)
-      return names
+      for (const layer of scoped) addLayerNames(layer)
+      for (const agent of liveAgents.values()) {
+        try {
+          for (const layer of layers.chainLayers?.(agent) ?? []) addLayerNames(layer)
+        } catch {
+          /* layer introspection is best-effort */
+        }
+      }
     }
-    // Older Host without layer tables: visible definitions only.
-    for (const definition of ctx.tools.definitions()) names.add(definition.name)
-    for (const agent of liveAgents.values()) {
-      for (const definition of ctx.tools.definitions(agent)) names.add(definition.name)
+    if (hasRegistryRead) {
+      try {
+        for (const definition of ctx.tools.getAll?.() ?? []) names.add(definition.name)
+      } catch {
+        /* no root registry selected yet */
+      }
+      for (const agent of liveAgents.values()) {
+        try {
+          for (const definition of ctx.tools.getAll?.(agent) ?? []) names.add(definition.name)
+        } catch {
+          /* no root registry selected yet */
+        }
+      }
+    } else if (typeof ctx.tools.definitions === 'function') {
+      try {
+        for (const definition of ctx.tools.definitions()) names.add(definition.name)
+      } catch {
+        /* absent/remote scoped read */
+      }
+      for (const agent of liveAgents.values()) {
+        try {
+          for (const definition of ctx.tools.definitions?.(agent) ?? []) names.add(definition.name)
+        } catch {
+          /* absent/remote scoped read */
+        }
+      }
     }
     return names
   }
 
-  /** Which registry layer a visible name came from for this agent. */
-  const layerOf = (
-    agent: AgentLike,
-    name: string,
-    deployment: ReadonlyMap<string, ToolDefinitionLike>,
-  ): ToolLayerKind => {
-    const layers = registryLayers()
-    if (layers === undefined) return deployment.has(name) ? 'deployment' : 'scoped'
-    try {
-      const own = layers.peek?.(agent)
-      if (own?.tools?.has?.(name) === true) return 'agent'
-      const chain = layers.chainLayers?.(agent) ?? []
-      for (let index = chain.length - 1; index >= 0; index -= 1) {
-        const layer = chain[index]
-        if (layer === own) continue
-        if (layer?.tools?.has?.(name) === true) return 'scoped'
-      }
-      if (layers.global?.tools?.has?.(name) === true) return 'deployment'
-    } catch {
-      /* layer introspection is best-effort */
-    }
-    return deployment.has(name) ? 'deployment' : 'scoped'
-  }
-
-  /** The audit policy for one visible registration. */
-  const allowed = (
-    agent: AgentLike,
-    name: string,
-    parameters: unknown,
-    deployment: ReadonlyMap<string, ToolDefinitionLike>,
-  ): boolean => shouldInject({
+  /** The audit policy for one visible registration in its actual layer. */
+  const allowed = (name: string, parameters: unknown, layer: ToolLayerKind): boolean => shouldInject({
     name,
     parameters,
     origin: origins.get(name),
-    layer: layerOf(agent, name, deployment),
+    layer,
     includePrefixes,
     excludePrefixes,
     unknownOrigin,
   })
 
   /**
-   * The activation gate of one name as the agent currently sees it. A shadow is
-   * a scoped registration, so it must carry the source `when` explicitly: the
-   * scoped layer would otherwise replace the global registration wholesale and
-   * drop the gate (making a commander-only tool visible to every audited agent).
-   * `definitions()` omits the gate, so read the optional live view instead and
-   * fall back to "always active" on Hosts that do not expose it.
+   * What each Agent would see WITHOUT our shadows, including the `when` gate
+   * on Hosts that still have it (DSH <= 0.2.x). On DSH 0.3.0+ the layer tables
+   * are the only way to see through our own scoped shadows: the root registry
+   * returns the shadow itself, and `when` is gone — conditional tools are
+   * filtered per Agent by included registries (AgentToolRegistry) and by
+   * `tools.restrict()`. Those filters are applied here exactly as the Host's
+   * own scoped view does (inherited contributors, then scope restrictions,
+   * then the Agent's own layer).
    */
-  const activationOf = (agent: AgentLike, name: string): ActivationWhen | undefined => {
-    try {
-      return ctx.tools.view?.(agent)?.registrations?.get(name)?.when
-    } catch {
-      return undefined
+  const readVisible = (agent: AgentLike): Map<string, VisibleEntry> => {
+    const visible = new Map<string, VisibleEntry>()
+    const ownShadows = shadows.get(agent.id)
+    const isOwnShadow = (definition: ToolDefinitionLike): boolean => {
+      if (ownShadows === undefined) return false
+      for (const entry of ownShadows.values()) if (entry.definition === definition) return true
+      return false
     }
+    const layers = registryLayers()
+    if (layers !== undefined) {
+      const inherited = new Map<string, VisibleEntry>()
+      const addLayer = (layer: ToolLayerLike | undefined, kind: ToolLayerKind): void => {
+        const entries = new Map<string, { definition: ToolDefinitionLike; when?: ActivationWhen }>()
+        collectLayerEntries(layer, agent, entries)
+        for (const [name, entry] of entries) {
+          inherited.set(name, {
+            definition: entry.definition,
+            ...entry.when === undefined ? {} : { when: entry.when },
+            layer: kind,
+          })
+        }
+      }
+      addLayer(layers.global, 'deployment')
+      let chain: ToolLayerLike[] = []
+      try {
+        chain = layers.chainLayers?.(agent) ?? []
+      } catch {
+        chain = []
+      }
+      let own: ToolLayerLike | undefined
+      try {
+        own = layers.peek?.(agent)
+      } catch {
+        own = undefined
+      }
+      for (const layer of chain) {
+        if (layer === own) continue
+        addLayer(layer, 'scoped')
+      }
+      for (const [name] of [...inherited]) {
+        if (!chain.every(layer => layerAdmits(layer, name))) inherited.delete(name)
+      }
+      for (const [name, entry] of inherited) visible.set(name, entry)
+      const ownEntries = new Map<string, { definition: ToolDefinitionLike; when?: ActivationWhen }>()
+      collectLayerEntries(own, agent, ownEntries)
+      for (const [name, entry] of ownEntries) {
+        // Our scoped shadow is not a source: leave the inherited registration
+        // visible so reconciliation can keep/rebuild/dispose the shadow from
+        // the real source (or discover that the source is now hidden).
+        if (isOwnShadow(entry.definition)) continue
+        visible.set(name, {
+          definition: entry.definition,
+          ...entry.when === undefined ? {} : { when: entry.when },
+          layer: 'agent',
+        })
+      }
+      if (!hasRegistryRead) {
+        // DSH 0.2.x layer entries carry `when`; the optional view is a fallback.
+        for (const [name, entry] of visible) {
+          if (entry.when !== undefined) continue
+          try {
+            const when = ctx.tools.view?.(agent)?.registrations?.get(name)?.when
+            if (when !== undefined) entry.when = when
+          } catch {
+            /* optional view */
+          }
+        }
+      }
+      return visible
+    }
+
+    // A Host without layer tables: fall back to its public read face.
+    const deployment = new Map<string, ToolDefinitionLike>()
+    if (hasRegistryRead) {
+      try {
+        for (const definition of ctx.tools.getAll?.() ?? []) deployment.set(definition.name, definition)
+      } catch {
+        /* no root registry selected yet */
+      }
+      let definitions: readonly ToolDefinitionLike[] = []
+      try {
+        definitions = ctx.tools.getAll?.(agent) ?? []
+      } catch {
+        return visible
+      }
+      for (const definition of definitions) {
+        const shadow = ownShadows?.get(definition.name)
+        if (shadow !== undefined && shadow.definition === definition) {
+          const source = deployment.get(definition.name) ?? shadow.source
+          visible.set(definition.name, {
+            definition: source,
+            layer: deployment.get(definition.name) === source ? 'deployment' : 'scoped',
+          })
+          continue
+        }
+        visible.set(definition.name, {
+          definition,
+          layer: deployment.get(definition.name) === definition ? 'deployment' : 'scoped',
+        })
+      }
+      return visible
+    }
+    const view = (() => {
+      try {
+        return ctx.tools.view?.(agent)
+      } catch {
+        return undefined
+      }
+    })()
+    if (typeof ctx.tools.definitions === 'function') {
+      try {
+        for (const definition of ctx.tools.definitions()) deployment.set(definition.name, definition)
+      } catch {
+        /* absent/remote scoped read */
+      }
+    }
+    let definitions: readonly ToolDefinitionLike[] = []
+    try {
+      definitions = ctx.tools.definitions?.(agent) ?? []
+    } catch {
+      return visible
+    }
+    for (const definition of definitions) {
+      const when = (() => {
+        try {
+          return view?.registrations?.get(definition.name)?.when
+        } catch {
+          return undefined
+        }
+      })()
+      const shadow = ownShadows?.get(definition.name)
+      if (shadow !== undefined && shadow.definition === definition) {
+        const source = deployment.get(definition.name) ?? shadow.source
+        visible.set(definition.name, {
+          definition: source,
+          ...when === undefined ? {} : { when },
+          layer: deployment.get(definition.name) === source ? 'deployment' : 'scoped',
+        })
+        continue
+      }
+      visible.set(definition.name, {
+        definition,
+        ...when === undefined ? {} : { when },
+        layer: deployment.get(definition.name) === definition ? 'deployment' : 'scoped',
+      })
+    }
+    return visible
   }
 
   /** Register one shadow without letting its own change pollute provenance. */
@@ -412,7 +721,11 @@ export function apply(ctx: HostContextLike, config: DescInjectConfig = {}): void
   ): (() => void) => {
     selfRegistration += 1
     try {
-      return agent.ctx.tools.register(definition, when === undefined ? undefined : { when })
+      // DSH 0.3.0 removed the second `{ when }` argument: keep the call
+      // single-argument there so no removed option is passed.
+      return when === undefined
+        ? agent.ctx.tools.register(definition)
+        : agent.ctx.tools.register(definition, { when })
     } finally {
       selfRegistration -= 1
     }
@@ -428,7 +741,7 @@ export function apply(ctx: HostContextLike, config: DescInjectConfig = {}): void
     }
   }
 
-  /** Bring one agent's shadows in line with the current global definitions. */
+  /** Bring one agent's shadows in line with what that agent can actually see. */
   const reconcile = (agent: AgentLike): void => {
     const registered = shadows.get(agent.id) ?? new Map<string, ShadowEntry>()
     shadows.set(agent.id, registered)
@@ -443,55 +756,47 @@ export function apply(ctx: HostContextLike, config: DescInjectConfig = {}): void
       return
     }
 
-    // Deployment-level definitions can be shadowed; definitions registered in
-    // an agent scope (per-agent MCP servers) cannot — the name already exists
-    // in that layer — so those are decorated in place instead.
-    const deployment = new Map<string, ToolDefinitionLike>()
-    for (const definition of ctx.tools.definitions()) deployment.set(definition.name, definition)
-    const visible = new Map<string, ToolDefinitionLike>()
-    for (const definition of ctx.tools.definitions(agent)) visible.set(definition.name, definition)
-
-    const wanted = new Map<string, { source: ToolDefinitionLike; when?: ActivationWhen }>()
-    const keep = new Set<string>()
-    for (const [name, source] of deployment) {
-      if (!allowed(agent, name, source.parameters, deployment)) continue
-      const current = visible.get(name)
-      if (current === undefined) continue
-      if (current === source) {
-        wanted.set(name, { source, when: activationOf(agent, name) })
+    const visible = readVisible(agent)
+    const wantedShadows = new Map<string, { source: ToolDefinitionLike; when?: ActivationWhen }>()
+    const wantedDecorated = new Set<string>()
+    for (const [name, entry] of visible) {
+      const source = entry.definition
+      const existingDecorated = decorated.get(name)
+      if (existingDecorated !== undefined && existingDecorated.definition === source) {
+        // Already decorated in place: keep it. Its parameters now carry the
+        // injected property, so the schema test would reject it as a new source.
+        wantedDecorated.add(name)
         continue
       }
-      const shadow = registered.get(name)
-      if (shadow === undefined || current !== shadow.definition) continue // a scoped registration owns the name
-      if (shadow.source === source) {
-        // Already decorated from this exact source: our shadow hides the global
-        // from `definitions(agent)`, so it must be kept, not rebuilt each pass.
-        keep.add(name)
+      if (entry.layer === 'agent') {
+        // A definition registered in the Agent's own layer already occupies
+        // the name there, so a shadow cannot be registered; decorate in place.
+        if (!allowed(name, source.parameters, 'agent')) continue
+        wantedDecorated.add(name)
         continue
       }
-      // The owning plugin replaced its definition object: rebuild from the new one.
-      wanted.set(name, { source, when: activationOf(agent, name) })
+      if (!allowed(name, source.parameters, entry.layer)) continue
+      wantedShadows.set(name, {
+        source,
+        ...entry.when === undefined ? {} : { when: entry.when },
+      })
     }
 
-    const scoped = new Map<string, ToolDefinitionLike>()
-    for (const [name, definition] of visible) {
-      if (deployment.get(name) === definition) continue
-      if (registered.get(name)?.definition === definition) continue
-      // Already decorated in place: keep it. Its parameters now carry the
-      // injected property, so the schema test would reject it as a new source.
-      if (decorated.get(name)?.definition === definition) { scoped.set(name, definition); continue }
-      if (!allowed(agent, name, definition.parameters, deployment)) continue
-      scoped.set(name, definition)
-    }
-
+    // Remove stale shadows (source hidden, restricted away, removed, or replaced).
     for (const [name, entry] of [...registered]) {
-      if (keep.has(name)) continue
-      if (wanted.get(name)?.source === entry.source) continue
+      const want = wantedShadows.get(name)
+      if (want !== undefined && want.source === entry.source) continue
       disposeShadow(entry)
       registered.delete(name)
     }
-
-    for (const [name, want] of wanted) {
+    // Restore stale in-place decorations.
+    for (const [name, entry] of [...decorated]) {
+      if (wantedDecorated.has(name) && visible.get(name)?.definition === entry.definition) continue
+      entry.restore()
+      decorated.delete(name)
+    }
+    // Register new shadows.
+    for (const [name, want] of wantedShadows) {
       if (registered.has(name)) continue
       const shadowDefinition = decorateDefinition(want.source)
       try {
@@ -499,20 +804,17 @@ export function apply(ctx: HostContextLike, config: DescInjectConfig = {}): void
         registered.set(name, { definition: shadowDefinition, source: want.source, dispose })
       } catch (error) {
         ctx.logger?.warn?.(`desc-inject: cannot shadow "${name}" for "${agent.id}": ${String(error)}`)
+        // Host without layer introspection: the name may already live in the
+        // Agent's own layer, so fall back to decorating it in place.
+        if (!decorated.has(name)) decorated.set(name, decorateInPlace(want.source))
       }
     }
-
-    for (const [name, definition] of scoped) {
-      const current = decorated.get(name)
-      if (current?.definition === definition) continue
-      current?.restore()
-      decorated.set(name, decorateInPlace(definition))
-    }
-
-    for (const [name, entry] of [...decorated]) {
-      if (scoped.get(name) === entry.definition) continue
-      entry.restore()
-      decorated.delete(name)
+    // Apply new in-place decorations.
+    for (const name of wantedDecorated) {
+      if (decorated.has(name)) continue
+      const source = visible.get(name)?.definition
+      if (source === undefined) continue
+      decorated.set(name, decorateInPlace(source))
     }
   }
 
@@ -582,6 +884,33 @@ export function apply(ctx: HostContextLike, config: DescInjectConfig = {}): void
       reconciling = false
     }
   })
+
+  // DSH 0.3.0+ conditional tool providers update an AgentToolRegistry with
+  // `set(agent, names)` without emitting `tools/change`; durable session
+  // events are their common trigger (preset selection, plan mode, state
+  // changes). Sync the affected live Agent so a newly visible tool gets
+  // decorated and a withdrawn one is no longer exposed by our shadow.
+  if (hasRegistryRead) {
+    ctx.on('session/event', (session: SessionLike | undefined) => {
+      if (session === null || session === undefined) return
+      let agent: AgentLike | undefined
+      for (const candidate of liveAgents.values()) {
+        if (candidate.session === session || candidate.session.id === session.id) {
+          agent = candidate
+          break
+        }
+      }
+      if (agent === undefined || reconciling) return
+      reconciling = true
+      try {
+        if (modeOf(agent)) reconcile(agent)
+      } catch (error) {
+        ctx.logger?.warn?.(`desc-inject: reconcile failed for "${agent.id}": ${String(error)}`)
+      } finally {
+        reconciling = false
+      }
+    })
+  }
 
   /** Names already registered before this plugin loaded have no provenance. */
   knownNames = registeredNames()

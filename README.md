@@ -8,7 +8,7 @@
 [![GitHub release](https://img.shields.io/github/v/release/xx529/dsh-trace-inspect)](https://github.com/xx529/dsh-trace-inspect/releases)
 [![dsh-plugin](https://img.shields.io/badge/GitHub-dsh--plugin-blue)](https://github.com/topics/dsh-plugin)
 [![better-sidebar](https://img.shields.io/badge/better--sidebar-%3E%3D0.17.0-6e56cf)](https://github.com/omdsh-dev/DSH-better-sidebar)
-[![dsh](https://img.shields.io/badge/DSH-0.2.0--rc.x_主线-0064ff)](https://github.com/omdsh-dev/DSH-better-sidebar)
+[![dsh](https://img.shields.io/badge/DSH-0.1.x_~_0.3.0--rc.3-0064ff)](https://github.com/omdsh-dev/DSH-better-sidebar)
 
 [English](README.en.md)
 
@@ -186,7 +186,7 @@
 输入框底栏有一个常驻的「工具审计」图标按钮（卷轴图标，灰色=关闭、品牌色高亮=开启，与旁边的工作区/分支控件同高），按对话生效，默认关闭；首个 `turn/start` 之后按钮仍在，但处于锁定态（保持当时的开关状态，悬停提示「对话已经开始了，工具审计无法再修改」）：
 
 - 开启后，**所有插件注册的工具**（MCP 服务器、dsh-commander、任何已安装插件，不论工具名是什么）的模型可见 schema 会多一个必填 `description` 参数；模型调用时用它写一句「这次调用做什么」（15–30 词，英文说明与 bash 的 description 参数一致），作为审计信息在轮次轨迹行直接显示。
-- **宿主与 Agent preset 的 DSH 原生工具永不注入**。判定依据是注册来源而不是工具名前缀：`tools.register()` 同步触发 `tools/change` 时捕获注册栈与 Cordis `internal/get` 的调用方栈，命中 `app.asar` 或 `node_modules/@deepseek-ai/` 的注册视为宿主/preset 原生；仅 `@deepseek-ai/dsh-mcp-client` 这一个 MCP 客户端桥接包与 profile 里的插件包视为插件（`dsh-mcp-resources` 的 `list_mcp_resources` / `list_mcp_resource_templates` / `read_mcp_resource` 协议工具属于宿主工具，永不注入，也不算作可注入的 MCP 工具）；`tools.layers` 再区分部署层、preset 祖先层与 agent 自身层。
+- **宿主与 Agent preset 的 DSH 原生工具永不注入**。判定依据是注册来源而不是工具名前缀：`tools.register()` 同步触发 `tools/change` 时捕获注册栈与 Cordis `internal/get` 的调用方栈，命中 `app.asar` 或 `node_modules/@deepseek-ai/` 的注册视为宿主/preset 原生；仅 `@deepseek-ai/dsh-mcp-client` 这一个 MCP 客户端桥接包与 profile 里的插件包视为插件（`dsh-mcp-resources` 的 `list_mcp_resources` / `list_mcp_resource_templates` / `read_mcp_resource` 协议工具属于宿主工具，永不注入，也不算作可注入的 MCP 工具）；`tools.layers` 再区分部署层、preset 祖先层与 agent 自身层；DSH 0.3.0 起层表还包含 included registry（如 `AgentToolRegistry`）与 `tools.restrict()`，插件按每层计算“没有影子时该 Agent 真正能看到什么”。
 - 现有 `description` 参数的工具（如 `bash`）不会被改写；全部源码见 `src/desc-inject/provenance.ts` 与 `src/desc-inject/policy.ts`。
 - 需要显式干预时，bundle 补丁的 `trace-inspect-desc` 支持：`prefixes`（强制纳入，可覆盖原生判定）、`excludePrefixes`（强制排除，优先于 `prefixes`）、`unknownOrigin`（拿不到来源时按 `native`（默认，宁可漏注入也不碰宿主工具）或 `plugin` 处理）。
 - 该参数在工具本体执行前被剥离，MCP 服务端不会收到；会话日志（`tool/call.arguments`）保留原始调用，所以轨迹能显示、工具不受影响。
@@ -194,7 +194,7 @@
 - 子 agent 继承父会话的选择；从未选择过的会话使用 bundle 补丁里的 `enabledByDefault`（默认 `false`，没有全局开关）。
 - 中途新增的工具 / MCP 会在 `tools/change` 时同步对账并自动注入；已经在注入的工具不会因后续工具变化而掉装饰。
 
-命令：`/desc-inject on|off|status`。实现是 `dsh-trace-inspect/desc-inject` Host 子插件（bundle 补丁行 `trace-inspect-desc`），用按 agent 的 scoped 影子定义，不改写全局工具定义、不引入运行时依赖；影子会带上原注册的 `when` 可见性门（例如 commander 只在指挥官会话可见），不会让条件工具泄漏到其他会话。
+命令：`/desc-inject on|off|status`。实现是 `dsh-trace-inspect/desc-inject` Host 子插件（bundle 补丁行 `trace-inspect-desc`），用按 agent 的 scoped 影子定义，不改写全局工具定义、不引入运行时依赖。DSH ≤ 0.2.x 的影子会带上原注册的 `when` 可见性门（例如 commander 只在指挥官会话可见）；DSH 0.3.0+ `when` 已移除，插件改为按层表实时镜像每个 Agent 的可见性（含 `AgentToolRegistry` 与 `tools.restrict()`），在 `tools/change` 与 `session/event` 时对账，源工具被隐藏/限制/移除的影子一并收回，不会让条件工具泄漏到其他会话。
 
 ## 安装
 
@@ -213,7 +213,7 @@ npx @deepseek-ai/dsh plugin --profile desktop add github:xx529/dsh-trace-inspect
 >
 > ℹ️ **本仓库未发布到 npm**：`dsh-turn-outline` 是上游 Andor-Z 的包的 npm 名（那是另一个插件，不含本仓库的详情增强）。请用上面的 GitHub 安装方式，或从源码本地打包安装。
 >
-> ℹ️ **版本线说明**：**0.3.0 起以 DSH 0.2.0-rc.x 为主线**（DSH Desktop 2.0.17 内置运行时 + better-sidebar 0.24.1 实测联调；跳回走 `uiConversation` 会话视图注册表，host live 路径用 `snapshotEvents()`）。0.1.x 线继续回退兼容——**better-sidebar 0.18.0 + DSH 0.1.2-rc.1** 与 **better-sidebar 0.17.1 + DSH 0.1.1-rc.x（stable）**：旧宿主上插件自动走旧快照跳转与 `.events` live 路径，无需任何配置。注意 better-sidebar 0.18.0 仅支持 DSH 0.1.2-rc.1+：更旧的 stable 宿主（0.1.0-rc.8 ~ 0.1.1-rc.2）请固定安装 `dsh-better-sidebar@0.17.1`。
+> ℹ️ **版本线说明**：**0.3.0 起以 DSH 0.2.0-rc.x 为主线**（DSH Desktop 2.0.17 内置运行时 + better-sidebar 0.24.1 实测联调；跳回走 `uiConversation` 会话视图注册表，host live 路径用 `snapshotEvents()`）。**0.12.23 起同时适配 DSH 0.3.0-rc.3**：`desc-inject` 改用 0.3 的层表/`getAll/get` 可见性接口，`engines.dsh` 为 `<0.4.0`、React peer 接受 18/19；已在 DSH 0.3.0-rc.3 隔离 profile 实机验证通过（2026-12-19）：真实 rc3 `ToolsService` 影子工具/可见性探针 12/12，右侧栏「轮次轨迹」页签实际渲染当前会话轮次且无控制台错误（辅助 `better-sidebar@0.35.1`；临时 Node 24.22.3 + 临时 DSH/profile，未改当前 desktop profile）。0.1.x 线继续回退兼容——**better-sidebar 0.18.0 + DSH 0.1.2-rc.1** 与 **better-sidebar 0.17.1 + DSH 0.1.1-rc.x（stable）**：旧宿主上插件自动走旧快照跳转与 `.events` live 路径，无需任何配置。注意 better-sidebar 0.18.0 仅支持 DSH 0.1.2-rc.1+：更旧的 stable 宿主（0.1.0-rc.8 ~ 0.1.1-rc.2）请固定安装 `dsh-better-sidebar@0.17.1`。
 
 ### 方式二：源码本地安装（开发 / 离线）
 
@@ -290,11 +290,11 @@ client（浏览器）  inject: ['sessions','uiConversation','betterSidebar']（�
 
 | 项 | 值 |
 |---|---|
-| 平台（主线） | DSH 0.2.0-rc.x（DSH Desktop 2.0.17 内置运行时实测；web/desktop profile） |
+| 平台（主线） | DSH 0.2.0-rc.x（DSH Desktop 2.0.17 内置运行时实测；web/desktop profile）；DSH 0.3.0-rc.3（0.12.23 适配：已在 DSH 0.3.0-rc.3 隔离 profile 实机验证通过，2026-12-19：`desc-inject` 探针 12/12 + 「轮次轨迹」页签实际渲染无错误；辅助 better-sidebar 0.35.1） |
 | 平台（回退兼容） | DSH 0.1.2-rc.1 / 0.1.1-rc.x（stable 线） |
-| 依赖 | dsh-better-sidebar（可选 peer，`>=0.17.0`；未装则 inert）、react（DSH client 种子注入） |
+| 引擎 / peer | `engines.dsh: "<0.4.0"`、`engines.node: ">=18"`；`dsh-better-sidebar`（可选 peer，`>=0.17.0`；未装则 inert）、`react`（`^18.2.0 \|\| ^19.0.0`，DSH client 种子注入） |
 | 构建 | TypeScript + esbuild，无运行时 npm 依赖 |
-| 测试 | vitest 653 用例 / 25 文件（fold / folder / detail / wire / json-tree / markdown / zoom / attachment / detail-styles / jump / tab / host + 两组独立对抗验收） |
+| 测试 | vitest 721 用例 / 27 文件（fold / folder / detail / wire / json-tree / markdown / zoom / attachment / detail-styles / jump / tab / host / desc-inject + 两组独立对抗验收） |
 
 ## 开发
 

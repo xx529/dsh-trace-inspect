@@ -8,7 +8,7 @@
 [![GitHub release](https://img.shields.io/github/v/release/xx529/dsh-trace-inspect)](https://github.com/xx529/dsh-trace-inspect/releases)
 [![dsh-plugin](https://img.shields.io/badge/GitHub-dsh--plugin-blue)](https://github.com/topics/dsh-plugin)
 [![better-sidebar](https://img.shields.io/badge/better--sidebar-%3E%3D0.17.0-6e56cf)](https://github.com/omdsh-dev/DSH-better-sidebar)
-[![dsh](https://img.shields.io/badge/DSH-0.2.0--rc.x_primary-0064ff)](https://github.com/omdsh-dev/DSH-better-sidebar)
+[![dsh](https://img.shields.io/badge/DSH-0.1.x_~_0.3.0--rc.3-0064ff)](https://github.com/omdsh-dev/DSH-better-sidebar)
 
 [中文](README.md)
 
@@ -72,7 +72,7 @@ npx @deepseek-ai/dsh plugin --profile desktop add github:xx529/dsh-trace-inspect
 >
 > ℹ️ **This repository is not published to npm**: `dsh-turn-outline` is the upstream Andor-Z package name (a different build without this repository's detail inspection). Use the GitHub install above, or build and install from source.
 >
-> ℹ️ **Version-line note**: **since 0.3.0 the primary line is DSH 0.2.0-rc.x** (tested against the DSH Desktop 2.0.17 bundled runtime + better-sidebar 0.24.1; jump-back rides the `uiConversation` conversation view registry and the host live path uses `snapshotEvents()`). The 0.1.x lines stay fallback-compatible — **better-sidebar 0.18.0 + DSH 0.1.2-rc.1** and **better-sidebar 0.17.1 + DSH 0.1.1-rc.x (stable)**: on older hosts the plugin automatically uses the legacy snapshot jump and the `.events` live path, with no configuration. Note that better-sidebar 0.18.0 supports only DSH 0.1.2-rc.1+: on an older stable host (0.1.0-rc.8 ~ 0.1.1-rc.2), pin `dsh-better-sidebar@0.17.1`.
+> ℹ️ **Version-line note**: **since 0.3.0 the primary line is DSH 0.2.0-rc.x** (tested against the DSH Desktop 2.0.17 bundled runtime + better-sidebar 0.24.1; jump-back rides the `uiConversation` conversation view registry and the host live path uses `snapshotEvents()`). **Since 0.12.23 it also targets DSH 0.3.0-rc.3**: `desc-inject` uses the 0.3 layer tables / `getAll/get` visibility APIs, `engines.dsh` is `<0.4.0`, and the React peer accepts 18/19; it has passed live verification in an isolated DSH 0.3.0-rc.3 profile (2026-12-19): the real rc3 `ToolsService` shadow-tool/visibility probe passed 12/12, and the right-sidebar 「轮次轨迹」 tab rendered the current session turns with no console errors (with auxiliary `better-sidebar@0.35.1`; temporary Node 24.22.3 + temporary DSH/profile; the current desktop profile was not touched). The 0.1.x lines stay fallback-compatible — **better-sidebar 0.18.0 + DSH 0.1.2-rc.1** and **better-sidebar 0.17.1 + DSH 0.1.1-rc.x (stable)**: on older hosts the plugin automatically uses the legacy snapshot jump and the `.events` live path, with no configuration. Note that better-sidebar 0.18.0 supports only DSH 0.1.2-rc.1+: on an older stable host (0.1.0-rc.8 ~ 0.1.1-rc.2), pin `dsh-better-sidebar@0.17.1`.
 
 ### Option 2: install from source (development / offline)
 
@@ -150,11 +150,11 @@ client (browser) inject: ['sessions','uiConversation','betterSidebar'] (the latt
 
 | Item | Value |
 |---|---|
-| Platform (primary) | DSH 0.2.0-rc.x (tested against the DSH Desktop 2.0.17 bundled runtime; web/desktop profile) |
+| Platform (primary) | DSH 0.2.0-rc.x (tested against the DSH Desktop 2.0.17 bundled runtime; web/desktop profile); DSH 0.3.0-rc.3 (0.12.23 adaptation: verified live in an isolated DSH 0.3.0-rc.3 profile on 2026-12-19 — `desc-inject` probe 12/12 + 「轮次轨迹」 tab rendered with no errors; auxiliary better-sidebar 0.35.1) |
 | Platform (fallback-compatible) | DSH 0.1.2-rc.1 / 0.1.1-rc.x (stable line) |
-| Dependencies | dsh-better-sidebar (optional peer, `>=0.17.0`; inert when absent), react (injected by the DSH client seed) |
+| Engines / peers | `engines.dsh: "<0.4.0"`, `engines.node: ">=18"`; `dsh-better-sidebar` (optional peer, `>=0.17.0`; inert when absent), `react` (`^18.2.0 \|\| ^19.0.0`, injected by the DSH client seed) |
 | Build | TypeScript + esbuild, no runtime npm dependencies |
-| Tests | vitest, 653 cases / 25 files (fold / folder / detail / wire / json-tree / markdown / zoom / attachment / detail-styles / jump / tab / host + two independent adversarial suites) |
+| Tests | vitest, 721 cases / 27 files (fold / folder / detail / wire / json-tree / markdown / zoom / attachment / detail-styles / jump / tab / host / desc-inject + two independent adversarial suites) |
 
 ## Development
 
