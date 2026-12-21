@@ -3,10 +3,14 @@
  *
  * All icons are hand-drawn stroke paths on a 24 grid (Lucide-derived geometry),
  * rendered at 13px with `stroke="currentColor"`. v0.10.19 gives **every DSH
- * work cluster its own glyph** (25 families, one per kind of work); the color
- * comes from the wrapper's `.ttl-ink-*` class, not from the glyph. Tools that
- * are neither DSH built-ins nor MCP (`figma_*` plugin tools, third-party and
- * unknown names) all share the wrench `generic` glyph.
+ * work cluster its own glyph** (one per kind of work); the color comes from
+ * the wrapper's `.ttl-ink-*` class, not from the glyph. Tools that are neither
+ * DSH built-ins nor MCP (`figma_*` plugin tools, third-party and unknown
+ * names) all share the wrench `generic` glyph.
+ *
+ * v0.12.24 adds `cua_run_code` → `cua` (the Lucide mouse-pointer-click
+ * geometry the CUA plugin itself brands with) and the `timeline_*` task-tree
+ * cluster → `timeline` (the official Timeline mark, redrawn on the 24 grid).
  *
  * v0.10.46 adds two *filled* brand marks (Claude / OpenAI) for the provider
  * subagents: they are solid official logos on the same 24 grid, still inked by
@@ -109,6 +113,16 @@ function pathsOf(kind: ToolIconKind): React.ReactNode {
       return React.createElement(React.Fragment, null,
         polyline('16 18 22 12 16 6'),
         polyline('8 6 2 12 8 18'))
+    case 'cua':
+      // Pointer + click rays (v0.12.24): Lucide `mouse-pointer-click`, the
+      // geometry the DSH Computer Use plugin brand icon is adapted from.
+      // Computer use = a pointer clicking the screen.
+      return React.createElement(React.Fragment, null,
+        path('M14 4.1 12 6'),
+        path('m5.1 8-2.9-.8'),
+        path('m6 12-1.9 2'),
+        path('M7.2 2.2 8 5.1'),
+        path('M9.037 9.69a.498.498 0 0 1 .653-.653l11 4.5a.5.5 0 0 1-.074.949l-4.349 1.041a1 1 0 0 0-.74.739l-1.04 4.35a.5.5 0 0 1-.95.074z'))
     // ── B · 文件与信息 ────────────────────────────────────────────────────
     case 'file-read':
       return React.createElement(React.Fragment, null,
@@ -159,6 +173,19 @@ function pathsOf(kind: ToolIconKind): React.ReactNode {
         path('M3 10h5'),
         path('M17.5 17.5 16 16.3V14'),
         circle(16, 16, 6))
+    case 'timeline':
+      // Connected nodes (v0.12.24): the official DSH Timeline mark (16 grid,
+      // stroke 1) scaled uniformly by 1.5 onto our 24 grid. Three milestones
+      // on a track, reading as the timeline task tree and its progress.
+      return React.createElement(React.Fragment, null,
+        path('M5.25 7.125v3'),
+        path('M5.25 13.875v3'),
+        circle(5.25, 5.25, 1.875),
+        circle(5.25, 12, 1.875),
+        circle(5.25, 18.75, 1.875),
+        line(10.5, 5.25, 19.5, 5.25),
+        line(10.5, 12, 16.5, 12),
+        line(10.5, 18.75, 19.5, 18.75))
     // ── D · 交互与交付 ────────────────────────────────────────────────────
     case 'ask':
       // Speech bubble + question mark: the call waits on the human.

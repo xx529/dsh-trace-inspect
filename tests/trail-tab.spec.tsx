@@ -920,6 +920,45 @@ describe('TrailTab', () => {
     expect(clusterOf('acme_deploy')?.querySelector('svg path')?.getAttribute('d') ?? '').toContain('M14.7 6.3')
   })
 
+  it('cua_run_code and the timeline cluster draw dedicated glyphs, not the wrench (v0.12.24)', async () => {
+    renderTab([
+      user(1, 'drive the desktop'),
+      turnStart(2, 1),
+      toolCall(3, 'cua_run_code', '{"title":"click the button"}', 'c3'),
+      toolCall(4, 'timeline_tasks', '{"tasks":[{"id":"a","title":"ship"}]}', 'c4'),
+      toolCall(5, 'timeline_read', '{}', 'c5'),
+      toolCall(6, 'timeline_reply', '{"id":"d1","text":"done"}', 'c6'),
+      toolCall(7, 'timeline_tree', '{"action":"start","title":"ship"}', 'c7'),
+      toolCall(8, 'timeline_pull', '{}', 'c8'),
+      turnEnd(9, 1),
+    ])
+    const rows = await screen.findAllByTestId('ttl-step')
+    const iconOf = (name: string): Element | null =>
+      rows.find((row) => row.querySelector('.ttl-stepName')?.textContent === name)?.querySelector('.ttl-stepIcon') ?? null
+    const pathsOf = (icon: Element | null): string[] =>
+      [...(icon?.querySelectorAll('svg path') ?? [])].map((p) => p.getAttribute('d') ?? '')
+    // cua_run_code → violet pointer-click mark (Lucide mouse-pointer-click).
+    const cua = iconOf('cua_run_code')
+    expect(cua?.className).toContain('ttl-ink-violet')
+    expect(cua?.querySelector('svg')?.getAttribute('viewBox')).toBe('0 0 24 24')
+    expect(pathsOf(cua)).toContain('M14 4.1 12 6')
+    expect(pathsOf(cua).some((d) => d.startsWith('M9.037 9.69'))).toBe(true)
+    expect(pathsOf(cua).some((d) => d.includes('M14.7 6.3'))).toBe(false)
+    // timeline_* → amber connected-nodes mark: one shared glyph for all five tools.
+    for (const name of ['timeline_tasks', 'timeline_read', 'timeline_reply', 'timeline_tree', 'timeline_pull']) {
+      const icon = iconOf(name)
+      expect(icon?.className, name).toContain('ttl-ink-amber')
+      expect(icon?.querySelectorAll('svg circle').length, name).toBe(3)
+      expect(icon?.querySelectorAll('svg line').length, name).toBe(3)
+      expect(icon?.querySelector('svg path')?.getAttribute('d'), name).toBe('M5.25 7.125v3')
+      expect(icon?.querySelector('svg')?.getAttribute('width'), name).toBe('13')
+      expect(icon?.querySelector('svg')?.getAttribute('height'), name).toBe('13')
+      expect(icon?.querySelector('svg path')?.getAttribute('stroke-width'), name).toBe('1.7')
+      expect(icon?.querySelector('svg path')?.getAttribute('stroke'), name).toBe('currentColor')
+      expect(pathsOf(icon).some((d) => d.includes('M14.7 6.3')), name).toBe(false)
+    }
+  })
+
   it('draws && / ; at the end of the previous command line (v0.10.7)', async () => {
     renderTab([
       user(1, 'run it'),

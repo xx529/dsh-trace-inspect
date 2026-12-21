@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.12.24] - 2026-12-21
+
+### Changed
+
+- **为 `cua_run_code` 与 `timeline_*` 工具簇新增专属图标**（轮次轨迹行 / 汇总 / 统计同一套字形与簇墨色）：
+  - `cua_run_code` → 新增 `cua` 簇（violet 执行色）：「鼠标指针 + 点击射线」描边字形，直接采用 Lucide `mouse-pointer-click` 几何（DSH Computer Use 插件品牌图标也由它改编），24 网格、1.7px 圆头描边、13px，颜色仍由 `.ttl-ink-*` 注入。
+  - `timeline_tree` / `timeline_tasks` / `timeline_read` / `timeline_reply` / `timeline_pull` → 新增 `timeline` 簇（amber 计划色）：「三节点时间线」字形 —— 把 DSH Timeline 官方 mark（16 网格、1px）等比放大 1.5 倍到 24 网格，三个里程碑节点 + 横条与官方图标同形；同簇五个工具共用一个字形，`timeline_` 前缀规则覆盖后续同族工具。
+  - 其余工具族（含 `figma_*` 与未知工具的统一扳手）、簇墨色、行高和布局均不变；新增 `cua` / `timeline` 的簇标签（「电脑操作」/「时间线」），轮次头部统计与筛选自动分族。
+- 版本号递增到 `0.12.24`（按仓库 tag 惯例 patch 递增）。
+
+### Verification
+
+- 新增 `tests/tool-summary.spec.ts` 的簇映射 / 墨色 / 专属家族断言，以及 `tests/trail-tab.spec.tsx` 的渲染断言（行图标 ink、24 网格、1.7px 圆头描边、三节点 + 三条横线、五工具同字形，且不再出现扳手路径）。
+- 全量 **723 例 / 27 文件**通过（新增 2 例）；`pnpm typecheck` 0；`pnpm build` + `pnpm check:lib` 通过。
+- 桌面端（desktop profile 升级到 0.12.24）轮次轨迹实机验证：`cua_run_code` 为 violet 指针点击字形、`timeline_*` 为 amber 时间线字形；并保留验证截图与探针数据。
+
 ## [0.12.23] - 2026-12-19
 
 ### Changed

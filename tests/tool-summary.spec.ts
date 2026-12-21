@@ -124,10 +124,13 @@ describe('tool-summary — work clusters (v0.10.19)', () => {
       ['terminal_open', 'terminal-session'], ['terminal_list', 'terminal-session'],
       ['job_list', 'jobs'], ['job_output', 'jobs'],
       ['run_code', 'code'], ['lsp', 'code'],
+      ['cua_run_code', 'cua'],
       ['read_image', 'file-read'], ['apply_patch', 'file-write'], ['str_replace_editor', 'file-edit'],
       ['glob', 'search'], ['web_search', 'web'], ['web_fetch', 'web'],
       ['todo_write', 'todo'], ['create_goal', 'goal'], ['update_goal', 'goal'],
       ['schedule_create', 'schedule'], ['schedule_view', 'schedule'],
+      ['timeline_tree', 'timeline'], ['timeline_tasks', 'timeline'], ['timeline_read', 'timeline'],
+      ['timeline_reply', 'timeline'], ['timeline_pull', 'timeline'],
       ['ask_user_question', 'ask'], ['present', 'present'],
       ['subagent', 'subagent'], ['subagent_fork', 'subagent'], ['list_subagent_models', 'subagent'],
       ['spawn_teammate', 'team'], ['send_message', 'team'], ['wait_agent', 'team'],
@@ -139,6 +142,26 @@ describe('tool-summary — work clusters (v0.10.19)', () => {
       ['cordis_inspect_query', 'plugin'], ['list_mcp_resources', 'mcp'],
     ]
     for (const [name, kind] of cases) expect(toolIconKind(name), name).toBe(kind)
+  })
+
+  it('cua_run_code and the timeline cluster get their own families (v0.12.24)', () => {
+    // Dedicated — neither falls through to the generic wrench any more.
+    expect(toolIconKind('cua_run_code')).toBe('cua')
+    expect(toolIconKind('cua_run_code')).not.toBe('generic')
+    for (const name of ['timeline_tree', 'timeline_tasks', 'timeline_read', 'timeline_reply', 'timeline_pull']) {
+      expect(toolIconKind(name), name).toBe('timeline')
+    }
+    // The timeline prefix keeps future same-family tools on the same glyph.
+    expect(toolIconKind('timeline_archive')).toBe('timeline')
+    // Execution violet for the CUA program; planning amber for the task tree.
+    expect(inkOf('cua')).toBe('violet')
+    expect(inkOf('timeline')).toBe('amber')
+    // Rows already carry the new family through summarizeToolCall.
+    expect(summarizeToolCall('cua_run_code', '{"title":"click ok"}', '…').icon).toBe('cua')
+    expect(summarizeToolCall('timeline_tasks', '{"tasks":[]}', '…').icon).toBe('timeline')
+    // Unrelated names keep the fallback wrench.
+    expect(toolIconKind('cua_screenshot')).toBe('generic')
+    expect(toolIconKind('acme_timeline')).toBe('generic')
   })
 
   it('non-built-in, non-MCP tools share the wrench; MCP stays on the plug', () => {

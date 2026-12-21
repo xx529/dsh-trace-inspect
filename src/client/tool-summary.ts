@@ -41,6 +41,8 @@ export type ToolIconKind =
   | 'jobs'
   /** Code execution / language service: `run_code`, `lsp`. */
   | 'code'
+  /** Computer-use program: `cua_run_code` (a pointer clicking the screen). */
+  | 'cua'
   | 'file-read'
   | 'file-write'
   | 'file-edit'
@@ -52,6 +54,8 @@ export type ToolIconKind =
   | 'goal'
   /** Scheduled tasks: `schedule_*`. */
   | 'schedule'
+  /** Task-tree timeline: `timeline_tree` / `timeline_tasks` / `timeline_read` / `timeline_reply` / `timeline_pull`. */
+  | 'timeline'
   /** Asks the user a question: `ask_user_question`. */
   | 'ask'
   /** Declares deliverables: `present`. */
@@ -86,6 +90,7 @@ const INK_OF: Record<ToolIconKind, ToolInk> = {
   'terminal-session': 'violet',
   jobs: 'violet',
   code: 'violet',
+  cua: 'violet',
   'file-read': 'blue',
   'file-write': 'green',
   'file-edit': 'green',
@@ -94,6 +99,7 @@ const INK_OF: Record<ToolIconKind, ToolInk> = {
   todo: 'amber',
   goal: 'amber',
   schedule: 'amber',
+  timeline: 'amber',
   ask: 'blue',
   present: 'green',
   subagent: 'pink',
@@ -137,6 +143,7 @@ const CLUSTER_BY_NAME: Readonly<Record<string, ToolIconKind>> = {
   job_kill: 'jobs',
   run_code: 'code',
   lsp: 'code',
+  cua_run_code: 'cua',
   // B · 文件与信息
   read: 'file-read',
   read_image: 'file-read',
@@ -160,6 +167,11 @@ const CLUSTER_BY_NAME: Readonly<Record<string, ToolIconKind>> = {
   schedule_edit: 'schedule',
   schedule_list: 'schedule',
   schedule_view: 'schedule',
+  timeline_tree: 'timeline',
+  timeline_tasks: 'timeline',
+  timeline_read: 'timeline',
+  timeline_reply: 'timeline',
+  timeline_pull: 'timeline',
   // D · 交互与交付
   ask_user_question: 'ask',
   present: 'present',
@@ -210,6 +222,7 @@ const CLUSTER_RULES: ReadonlyArray<readonly [string, ToolIconKind]> = [
   ['terminal_', 'terminal-session'],
   ['job_', 'jobs'],
   ['schedule_', 'schedule'],
+  ['timeline_', 'timeline'],
   ['session_', 'session'],
   ['team_task_', 'team-task'],
   ['cordis_', 'plugin'],
