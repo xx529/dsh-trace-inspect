@@ -918,3 +918,35 @@ node scripts/verify/shoot-extra.mjs --port 19487
 - 门禁：`pnpm typecheck` 0；`pnpm test` **598 例 / 22 文件**；`pnpm build` + `check:lib` 通过。
 
 ![收起状态：用户输入与时间列对齐](/Users/lzx/Documents/GitHub/dsh-trace-inspect/docs/assets/v0157-preview-indent.jpg)
+
+## 58. v0.12.24 `cua_run_code` / `timeline_*` 专属图标
+
+- 旧：两个簇都没有登记进 `CLUSTER_BY_NAME`，轮次轨迹行落到 `generic` 的灰色扳手（`M14.7 6.3…`、`#9ba1a7`）。
+- 新：
+  - `cua_run_code` → `cua` 簇（violet `#a78bfa`，执行色）：Lucide `mouse-pointer-click` 的「鼠标指针 + 点击射线」，与 DSH Computer Use 插件自带品牌图标同几何；
+  - `timeline_tree` / `timeline_tasks` / `timeline_read` / `timeline_reply` / `timeline_pull` → `timeline` 簇（amber `#f2b45c`，计划色）：DSH Timeline 官方 mark（16 网格、`stroke-width: 1`）等比 ×1.5 到 24 网格 —— 三个里程碑节点（3×`circle`）+ 两条连接线段 + 三条横条（3×`line`）；`timeline_` 前缀规则覆盖后续同族工具；
+  - 两者都用现有 `STROKE`（24 网格、1.7px、`round` cap/join、`currentColor`）、13×13、`viewBox="0 0 24 24"`，颜色由 `.ttl-ink-*` 提供；`CLUSTER_LABEL` 新增「电脑操作 / computer use」「时间线 / timeline」，统计 mix / 筛选自动分族。现有其它工具族（含 `figma_*` 与未知工具的扳手）不变。
+- 断言（`tests/tool-summary.spec.ts` 新增 1 例、`tests/trail-tab.spec.tsx` 新增 1 例）：
+  - 映射：`cua_run_code → cua`；5 个 `timeline_* → timeline`；`timeline_archive → timeline`；`cua_screenshot` / `acme_timeline` / `acme_deploy` 仍 `generic`；墨色 `cua → violet`、`timeline → amber`。
+  - 渲染：`cua_run_code` 行 `ttl-stepIcon ttl-ink-violet`、5 条 `path`（含 `M14 4.1 12 6`、`M9.037 9.69…`）；5 个 timeline 工具行均为 `ttl-ink-amber`、3 `circle` + 3 `line` + 2 `path`；`viewBox 0 0 24 24`、13×13、`stroke-width 1.7`、`stroke currentColor`；均不含扳手路径 `M14.7 6.3`。
+  - 门禁：全量 **723 例 / 27 文件**通过；`pnpm typecheck` 0；`pnpm build` + `pnpm check:lib` 通过。
+- 真实页面探针（隔离 DSH 0.3.0-rc.3 web 实例：`DSH_HOME=/tmp/icon-verify-home`，profile 用 `link:` 指向本仓库 0.12.24 构建；渲染的是真实会话 `session-03fc13c0…` 的轮次轨迹，225 行）：
+  - 3 个 `timeline_*` 行：`ttl-stepIcon ttl-ink-amber`、`rgb(242, 180, 92)`、3 `circle` + 3 `line` + 2 `path`；
+  - 3 个 `cua_run_code` 行：`ttl-stepIcon ttl-ink-violet`、`rgb(167, 139, 250)`、5 `path`；
+  - 均为 `viewBox="0 0 24 24"`、13×13、`stroke-width="1.7"`、`stroke-linecap="round"`、`stroke="currentColor"`；`isWrench=false`。
+  - 截图（2026-12-21，筛选框分别输入 `timeline_` / `cua_run_code`）：
+
+![时间线簇：timeline_read / timeline_tree / timeline_tasks 为 amber 三节点时间线](/Users/lzx/Documents/GitHub/dsh-trace-inspect/docs/assets/v01224-trail-timeline.jpg)
+
+![cua_run_code：violet 指针 + 点击射线](/Users/lzx/Documents/GitHub/dsh-trace-inspect/docs/assets/v01224-trail-cua.jpg)
+
+- 当前桌面端（DeepSeek Harness Desktop 0.3.0-rc.3，`~/.dsh/profiles/desktop`）：
+  - `package.json` 的 `dsh-trace-inspect` 依赖改为 `https://codeload.github.com/xx529/dsh-trace-inspect/tar.gz/v0.12.24`，在 profile 目录 `pnpm install` 后 `node_modules/dsh-trace-inspect` 为 0.12.24（`lib/client.js` 含新字形与映射）；
+  - **无需重启应用**：`@deepseek-ai/dsh-client-hmr` 的 bundle stat 轮询（`pollIntervalMs` 默认 500ms）发现 `lib/client.js` 的 mtime/size 变化 → `clientModules.rebuilt(id)` → 已打开的桌面页面热替换 `dsh-trace-inspect` 客户端 bundle；
+  - 实机截图（2026-12-21 10:04，桌面应用任务看板旁的「轮次轨迹」页签，另一会话）：`timeline_tasks` 行已是 amber 三节点时间线，同屏 `get_goal` / `update_goal` 仍是统一目标圆环，`bash` 仍是 `>_`：
+
+![桌面端实机：timeline_tasks 显示 amber 时间线图标](/Users/lzx/Documents/GitHub/dsh-trace-inspect/docs/assets/v01224-desktop-live.jpg)
+
+- 图标对照（真实 `ToolIcon` 输出，13 / 26 / 52px，新字形 vs 既有 `code` / `schedule` / `generic`）：
+
+![v0.12.24 新字形对照](/Users/lzx/Documents/GitHub/dsh-trace-inspect/docs/assets/v01224-glyphs.jpg)
