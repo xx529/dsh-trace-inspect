@@ -3,7 +3,7 @@
  * per-session state (default off, per-conversation, subagent inheritance,
  * persisted under DSH home).
  */
-import { mkdtempSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
@@ -13,7 +13,8 @@ import {
   projectSchema, stripInjected, withDescriptionParameter,
 } from '../src/desc-inject/schema'
 import {
-  PLUGIN_DIR, STATE_SUBDIR, readChoice, resolveChoice, stateDirectory, stateFile, writeChoice,
+  MAX_STATE_FILES, PLUGIN_DIR, STATE_SUBDIR, STATE_VERSION, cleanupState, legacyStateDirectory,
+  maintainState, migrateLegacyState, readChoice, resolveChoice, stateDirectory, stateFile, writeChoice,
 } from '../src/desc-inject/state'
 
 const mcpTool = {
@@ -155,16 +156,29 @@ describe('desc-inject policy — provenance decides, prefixes override', () => {
 })
 
 describe('desc-inject state — persistence and inheritance', () => {
-  it('writes and reads one choice under the plugin folder in DSH home', () => {
+  it('writes only enabled choices under the shared storages root', () => {
     const home = mkdtempSync(join(tmpdir(), 'desc-inject-home-'))
     expect(readChoice('session-a', home)).toBeUndefined()
     writeChoice('session-a', true, home)
     expect(readChoice('session-a', home)).toEqual({ enabled: true })
-    expect(stateDirectory(home)).toBe(join(home, PLUGIN_DIR, STATE_SUBDIR))
-    const stored = JSON.parse(readFileSync(stateFile('session-a', home), 'utf8')) as { enabled: boolean }
+    expect(stateDirectory(home)).toBe(join(home, 'storages', PLUGIN_DIR, STATE_SUBDIR))
+    const stored = JSON.parse(readFileSync(stateFile('session-a', home), 'utf8')) as {
+      enabled: boolean; version: number; updatedAt: string
+    }
     expect(stored.enabled).toBe(true)
+    expect(stored.version).toBe(STATE_VERSION)
+    expect(typeof stored.updatedAt).toBe('string')
+
     writeChoice('session-a', false, home)
-    expect(readChoice('session-a', home)).toEqual({ enabled: false })
+    expect(readChoice('session-a', home)).toBeUndefined()
+    expect(existsSync(stateFile('session-a', home))).toBe(false)
+  })
+
+  it('does not write a file for a disabled/default session', () => {
+    const home = mkdtempSync(join(tmpdir(), 'desc-inject-home-'))
+    writeChoice('never-enabled', false, home)
+    expect(existsSync(stateDirectory(home))).toBe(false)
+    expect(readChoice('never-enabled', home)).toBeUndefined()
   })
 
   it('prefers the session choice, then the parent, then the default', () => {
@@ -175,8 +189,10 @@ describe('desc-inject state — persistence and inheritance', () => {
     expect(resolveChoice('child', parentOf, id => readChoice(id, home), false)).toEqual({ enabled: true, source: 'parent' })
     expect(resolveChoice('other', parentOf, id => readChoice(id, home), true)).toEqual({ enabled: true, source: 'default' })
 
+    writeChoice('child', true, home)
+    expect(resolveChoice('child', parentOf, id => readChoice(id, home), false)).toEqual({ enabled: true, source: 'session' })
     writeChoice('child', false, home)
-    expect(resolveChoice('child', parentOf, id => readChoice(id, home), false)).toEqual({ enabled: false, source: 'session' })
+    expect(readChoice('child', home)).toBeUndefined()
   })
 
   it('walks deeper chains and stops on a cycle', () => {
@@ -188,5 +204,99 @@ describe('desc-inject state — persistence and inheritance', () => {
 
     const cyclic: Record<string, string | undefined> = { a: 'b', b: 'a' }
     expect(resolveChoice('a', id => cyclic[id], id => readChoice(id, home), false)).toEqual({ enabled: false, source: 'default' })
+  })
+})
+
+describe('desc-inject state — legacy migration and cleanup', () => {
+  it('migrates only enabled v0 records, backs up the old directory, then removes it', () => {
+    const home = mkdtempSync(join(tmpdir(), 'desc-inject-home-'))
+    const legacy = legacyStateDirectory(home)
+    mkdirSync(legacy, { recursive: true })
+    const on = JSON.stringify({ enabled: true, updatedAt: '2026-12-01T00:00:00.000Z' })
+    writeFileSync(join(legacy, 'session-on.json'), on)
+    writeFileSync(join(legacy, 'session-off.json'), JSON.stringify({ enabled: false, updatedAt: '2026-12-01T00:00:00.000Z' }))
+    writeFileSync(join(legacy, 'session-bad.json'), 'not json')
+
+    // Until migration runs, an enabled legacy record is still readable.
+    expect(readChoice('session-on', home)).toEqual({ enabled: true })
+    expect(readChoice('session-off', home)).toBeUndefined()
+
+    const report = migrateLegacyState(home)
+    expect(report).toMatchObject({ migrated: 1, droppedDisabled: 1, droppedInvalid: 1 })
+    expect(report.backupDir).toBeTruthy()
+    expect(readdirSync(report.backupDir as string).sort()).toEqual(
+      ['session-bad.json', 'session-off.json', 'session-on.json'],
+    )
+    expect(readdirSync(stateDirectory(home))).toEqual(['session-on.json'])
+    expect(JSON.parse(readFileSync(stateFile('session-on', home), 'utf8'))).toMatchObject({
+      version: STATE_VERSION,
+      enabled: true,
+      updatedAt: '2026-12-01T00:00:00.000Z',
+    })
+    expect(readChoice('session-on', home)).toEqual({ enabled: true })
+    expect(readChoice('session-off', home)).toBeUndefined()
+    expect(existsSync(legacy)).toBe(false)
+
+    // A second run has nothing left to do.
+    expect(migrateLegacyState(home)).toMatchObject({ migrated: 0, droppedDisabled: 0, droppedInvalid: 0 })
+  })
+
+  it('never overwrites a newer shared-root record with a legacy one', () => {
+    const home = mkdtempSync(join(tmpdir(), 'desc-inject-home-'))
+    writeChoice('session-a', true, home)
+    const before = readFileSync(stateFile('session-a', home), 'utf8')
+    mkdirSync(legacyStateDirectory(home), { recursive: true })
+    writeFileSync(
+      join(legacyStateDirectory(home), 'session-a.json'),
+      JSON.stringify({ enabled: true, updatedAt: '2026-01-01T00:00:00.000Z' }),
+    )
+
+    expect(migrateLegacyState(home)).toMatchObject({ migrated: 0, alreadyPresent: 1 })
+    expect(readFileSync(stateFile('session-a', home), 'utf8')).toBe(before)
+    expect(existsSync(legacyStateDirectory(home))).toBe(false)
+  })
+
+  it('sweeps disabled, malformed and temp files from the current root', () => {
+    const home = mkdtempSync(join(tmpdir(), 'desc-inject-home-'))
+    writeChoice('keep', true, home)
+    const directory = stateDirectory(home)
+    writeFileSync(join(directory, 'off.json'), JSON.stringify({ version: STATE_VERSION, enabled: false }))
+    writeFileSync(join(directory, 'bad.json'), 'not json')
+    writeFileSync(join(directory, 'leftover.json.123.tmp'), '{}')
+    writeFileSync(join(directory, 'future.json'), JSON.stringify({ version: STATE_VERSION + 1, enabled: true }))
+
+    expect(cleanupState(home)).toBe(3)
+    expect(readdirSync(directory).sort()).toEqual(['future.json', 'keep.json'])
+    expect(readChoice('keep', home)).toEqual({ enabled: true })
+    expect(readChoice('future', home)).toBeUndefined()
+  })
+
+  it('caps the number of enabled records by evicting the oldest', () => {
+    const home = mkdtempSync(join(tmpdir(), 'desc-inject-home-'))
+    const directory = stateDirectory(home)
+    mkdirSync(directory, { recursive: true })
+    for (let i = 0; i < MAX_STATE_FILES + 5; i += 1) {
+      writeFileSync(
+        join(directory, `s-${String(i).padStart(4, '0')}.json`),
+        JSON.stringify({ version: STATE_VERSION, enabled: true, updatedAt: new Date(Date.UTC(2026, 0, 1, 0, 0, i)).toISOString() }),
+      )
+    }
+    expect(cleanupState(home)).toBe(5)
+    const names = readdirSync(directory)
+    expect(names).toHaveLength(MAX_STATE_FILES)
+    expect(names).not.toContain('s-0000.json')
+    expect(names).toContain(`s-${String(MAX_STATE_FILES + 4).padStart(4, '0')}.json`)
+  })
+
+  it('maintainState migrates and then sweeps in one activation step', () => {
+    const home = mkdtempSync(join(tmpdir(), 'desc-inject-home-'))
+    mkdirSync(legacyStateDirectory(home), { recursive: true })
+    writeFileSync(join(legacyStateDirectory(home), 'session-on.json'), JSON.stringify({ enabled: true }))
+    mkdirSync(stateDirectory(home), { recursive: true })
+    writeFileSync(join(stateDirectory(home), 'stale.json'), 'not json')
+    const report = maintainState(home)
+    expect(report.migrated).toBe(1)
+    expect(report.cleaned).toBe(1)
+    expect(readChoice('session-on', home)).toEqual({ enabled: true })
   })
 })

@@ -192,7 +192,8 @@
 - 现有 `description` 参数的工具（如 `bash`）不会被改写；全部源码见 `src/desc-inject/provenance.ts` 与 `src/desc-inject/policy.ts`。
 - 需要显式干预时，bundle 补丁的 `trace-inspect-desc` 支持：`prefixes`（强制纳入，可覆盖原生判定）、`excludePrefixes`（强制排除，优先于 `prefixes`）、`unknownOrigin`（拿不到来源时按 `native`（默认，宁可漏注入也不碰宿主工具）或 `plugin` 处理）。
 - 该参数在工具本体执行前被剥离，MCP 服务端不会收到；会话日志（`tool/call.arguments`）保留原始调用，所以轨迹能显示、工具不受影响。
-- **开始对话后不可修改**（首个 `turn/start` 即封存；底栏那枚图标会保持封存时的状态并锁定，不会消失）。选择按会话持久化在 `$DSH_HOME/dsh-trace-inspect/tool-description/<sessionId>.json`，重启后一致。
+- **开始对话后不可修改**（首个 `turn/start` 即封存；底栏那枚图标会保持封存时的状态并锁定，不会消失）。只持久化**开启**的会话：记录位于共享存储根 `$DSH_HOME/storages/dsh-trace-inspect/tool-description/<sessionId>.json`（`version: 1`，`enabled: true` + `updatedAt`）；关闭会删除该记录、默认状态不写盘，没有记录时按下面的继承 / `enabledByDefault` 规则解析（通常为关闭）。
+- **旧数据自动迁移**：首次加载时把旧目录 `$DSH_HOME/dsh-trace-inspect/tool-description/` 整个备份到 `$DSH_HOME/storages/dsh-trace-inspect/backup/legacy-tool-description-<时间戳>/`，只迁 `enabled: true` 的记录到共享存储根，随后删除旧目录（旧的 `enabled: false` 文件不会迁入）；迁移失败会保留旧目录并继续兼容读取。启动时还会清理关闭 / 损坏 / 临时文件，开启记录上限 512 个（超出淘汰最旧，避免文件数无限增长）。
 - 子 agent 继承父会话的选择；从未选择过的会话使用 bundle 补丁里的 `enabledByDefault`（默认 `false`，没有全局开关）。
 - 中途新增的工具 / MCP 会在 `tools/change` 时同步对账并自动注入；已经在注入的工具不会因后续工具变化而掉装饰。
 
@@ -296,7 +297,7 @@ client（浏览器）  inject: ['sessions','uiConversation','betterSidebar']（�
 | 平台（回退兼容） | DSH 0.1.2-rc.1 / 0.1.1-rc.x（stable 线） |
 | 引擎 / peer | `engines.dsh: "<0.4.0"`、`engines.node: ">=18"`；`dsh-better-sidebar`（可选 peer，`>=0.17.0`；未装则 inert）、`react`（`^18.2.0 \|\| ^19.0.0`，DSH client 种子注入） |
 | 构建 | TypeScript + esbuild，无运行时 npm 依赖 |
-| 测试 | vitest 721 用例 / 27 文件（fold / folder / detail / wire / json-tree / markdown / zoom / attachment / detail-styles / jump / tab / host / desc-inject + 两组独立对抗验收） |
+| 测试 | vitest 731 用例 / 27 文件（fold / folder / detail / wire / json-tree / markdown / zoom / attachment / detail-styles / jump / tab / host / desc-inject + 两组独立对抗验收） |
 
 ## 开发
 

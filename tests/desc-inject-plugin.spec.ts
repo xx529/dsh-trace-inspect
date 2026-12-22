@@ -4,13 +4,13 @@
  * turn, persistence under DSH home, subagent inheritance, and mid-conversation
  * tool/MCP additions reconciled on `tools/change`.
  */
-import { mkdtempSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { apply } from '../src/desc-inject/index'
 import { MARKER, PARAM_NAME } from '../src/desc-inject/schema'
-import { readChoice } from '../src/desc-inject/state'
+import { legacyStateDirectory, readChoice, stateDirectory, stateFile } from '../src/desc-inject/state'
 
 type WhenFn = (context: unknown) => boolean
 
@@ -301,7 +301,39 @@ describe('desc-inject plugin — default off and opt-in', () => {
     expect(session.shadows).toHaveLength(1)
     plugin.run(session, 'off')
     expect(session.shadows).toHaveLength(0)
-    expect(readChoice('session-c', home)).toEqual({ enabled: false })
+    expect(readChoice('session-c', home)).toBeUndefined()
+    expect(existsSync(stateFile('session-c', home))).toBe(false)
+  })
+
+  it('writes no state file for a never-enabled session', () => {
+    const plugin = harness()
+    plugin.changeTools([definition('mcp__probe__probe')])
+    const session = agent('session-default-off')
+    plugin.create(session)
+    expect(session.shadows).toHaveLength(0)
+    expect(existsSync(stateDirectory(home))).toBe(false)
+    expect(existsSync(legacyStateDirectory(home))).toBe(false)
+  })
+
+  it('migrates legacy enabled records on activation and records only the opt-in', () => {
+    const legacy = legacyStateDirectory(home)
+    mkdirSync(legacy, { recursive: true })
+    writeFileSync(join(legacy, 'session-legacy-on.json'), JSON.stringify({ enabled: true, updatedAt: '2026-12-01T00:00:00.000Z' }))
+    writeFileSync(join(legacy, 'session-legacy-off.json'), JSON.stringify({ enabled: false }))
+
+    const plugin = harness()
+    plugin.changeTools([definition('mcp__probe__probe')])
+    expect(existsSync(legacy)).toBe(false)
+    expect(readdirSync(stateDirectory(home))).toEqual(['session-legacy-on.json'])
+
+    const resumed = agent('session-legacy-on')
+    plugin.create(resumed)
+    expect(resumed.shadows).toHaveLength(1)
+
+    const fresh = agent('session-fresh')
+    plugin.create(fresh)
+    plugin.run(fresh, 'on')
+    expect(readdirSync(stateDirectory(home)).sort()).toEqual(['session-fresh.json', 'session-legacy-on.json'])
   })
 })
 

@@ -7,8 +7,11 @@
  *   - The choice is per conversation and immutable once the first turn starts
  *     (sealed). `/desc-inject on|off` and the audit route refuse after that.
  *   - Subagents inherit their parent session's choice.
- *   - A session's choice persists as one JSON file under the plugin's own
- *     folder under DSH home: `$DSH_HOME/dsh-trace-inspect/tool-description/`.
+ *   - Only an enabled session persists: one versioned JSON file under the
+ *     shared storages root, `$DSH_HOME/storages/dsh-trace-inspect/`.
+ *     Disabling removes the record, so missing means the default/off state.
+ *     Pre-v1 files under `$DSH_HOME/dsh-trace-inspect/` are migrated once on
+ *     activation (enabled only, after a backup).
  *   - When enabled, every visible PLUGIN-REGISTERED tool gets the parameter for
  *     THAT agent only, and the parameter is stripped again before the tool body
  *     runs, so the session log keeps the model's audit text while the tool
@@ -47,7 +50,7 @@ import { BODY_TOO_LARGE, isTrustedApiRequest, readJsonBody, sendJson } from '../
 import { type ToolLayerKind, shouldInject } from './policy'
 import { type ToolOrigin, captureRegistrationStack, classifyRegistrationStack, combineOrigins } from './provenance'
 import { stripInjected, withDescriptionParameter } from './schema'
-import { readChoice, resolveChoice, resolveDshHome, writeChoice } from './state'
+import { maintainState, readChoice, resolveChoice, resolveDshHome, stateDirectory, writeChoice } from './state'
 
 /** Cordis plugin name. */
 export const name = 'trace-inspect-desc'
@@ -210,7 +213,7 @@ interface HostContextLike {
   readonly tools: ToolsServiceLike
   /** Resolved lazily through `ctx.inject(['agents'])`; absent until then. */
   readonly agents?: { get(id: string): AgentLike | undefined }
-  readonly logger?: { warn?(message: string): void }
+  readonly logger?: { info?(message: string): void; warn?(message: string): void }
   /** This plugin's own Cordis fiber, used to ignore its own service accesses. */
   readonly fiber?: { readonly name?: string }
   // eslint-disable-next-line @typescript-eslint/no-explicit-any -- Cordis events are heterogeneously typed.
@@ -379,6 +382,23 @@ export function apply(ctx: HostContextLike, config: DescInjectConfig = {}): void
   const excludePrefixes = Array.isArray(config.excludePrefixes) ? config.excludePrefixes.map(String) : []
   const unknownOrigin = config.unknownOrigin === 'plugin' ? 'plugin' : 'native'
   const home = resolveDshHome()
+
+  // One-time move from the pre-v1 per-session files (which stored off choices
+  // too) to the shared `storages` root. Failures are logged and leave the old
+  // directory in place; `readChoice` still falls back to it until the retry.
+  try {
+    const state = maintainState(home)
+    if (state.migrated > 0 || state.droppedDisabled > 0 || state.droppedInvalid > 0 || state.cleaned > 0) {
+      ctx.logger?.info?.(
+        `desc-inject: tool-description state at ${stateDirectory(home)}`
+        + ` (migrated ${state.migrated}, already present ${state.alreadyPresent},`
+        + ` dropped disabled ${state.droppedDisabled}, dropped invalid ${state.droppedInvalid},`
+        + ` cleaned ${state.cleaned}, backup ${state.backupDir ?? 'none'})`,
+      )
+    }
+  } catch (error) {
+    ctx.logger?.warn?.(`desc-inject: tool-description state migration failed; legacy files left in place: ${String(error)}`)
+  }
 
   /** Live agents, by session id (they share the id). */
   const liveAgents = new Map<string, AgentLike>()

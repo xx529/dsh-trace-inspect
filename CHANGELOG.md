@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.12.25] - 2026-12-22
+
+### Changed
+
+- **工具审计状态只记录开启的会话**：`desc-inject` 现在只在 `enabled: true` 时落盘；关闭会删除本会话记录、写入 `enabled: false` 不再发生，缺失记录按继承 / `enabledByDefault` 规则解析（默认关闭）。
+- **状态迁移到共享存储根**：新路径为 `$DSH_HOME/storages/dsh-trace-inspect/tool-description/<sessionId>.json`（按 `dshHomePath('storages')` 约定）。插件首次激活时自动把旧目录 `$DSH_HOME/dsh-trace-inspect/tool-description/` 整目录备份到 `$DSH_HOME/storages/dsh-trace-inspect/backup/legacy-tool-description-<时间戳>/`，只迁 `enabled: true` 的记录并补上 `version: 1`，随后删除旧目录（旧 `enabled: false` 文件不迁入）；迁移失败保留旧目录，读取仍兼容旧路径。
+- **版本与清理**：每条记录带 `version: 1`；启动时清理关闭 / 损坏 / 残留临时文件（未知未来版本保留），开启记录上限 `MAX_STATE_FILES = 512`，超出按 `updatedAt` 淘汰最旧，避免文件数再次无限增长；迁移后旧目录消失，后续启动只跑轻量清理。
+- README 更新新路径、迁移与清理说明；版本号递增到 `0.12.25`。
+
+### Verification
+
+- 状态单测新增/更新：仅 enabled 落盘、关闭删除记录、默认会话无文件、旧数据只迁 enabled 并完整备份、已存在的新记录不被旧记录覆盖、清理无效与临时文件、512 上限淘汰最旧、`maintainState` 迁移+清理串联；插件集成测试覆盖激活时迁移与默认会话不写盘。
+- 全量 **731 例 / 27 文件**通过；`pnpm typecheck` 0；`pnpm build` 通过（含 bundle 契约自检）；`pnpm check:lib` 通过。
+- 本机旧目录迁移前统计（未在运行中的旧版上直接动数据，待首次加载新版自动执行）：`~/.dsh/dsh-trace-inspect/tool-description/` 共 63 个 JSON，其中 `enabled: true` 61 个、`enabled: false` 2 个。
+
 ## [0.12.24] - 2026-12-21
 
 ### Changed
