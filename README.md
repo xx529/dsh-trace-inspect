@@ -138,6 +138,17 @@
 >
 > v0.10.37：筛选与聚合合并——概览里一行图例式家族项即可点击筛选（无胶囊底，选中下划线；全部 = 失败 + 家族合计），头部筛选条与图例重复行移除，见 §48。
 
+## 截图
+
+仓库根目录的 `screenshots.json` 声明了以下实机截图：
+
+- `docs/assets/turn-outline-panel.png` — 轮次轨迹折叠态的真实会话截图
+- `docs/assets/v01224-trail-timeline.jpg` — 轨迹时间线与工具族图标的实机截图
+- `docs/assets/v01224-trail-cua.jpg` — cua_run_code 行的实机截图
+- `docs/assets/v01224-desktop-live.jpg` — 桌面端实机截图
+
+下方「详情增强」里的 `detail-inline-expand.png` / `detail-result-markdown.png` 是设计稿，不是实机截图，未列入 `screenshots.json`。
+
 ## 样式预览
 
 <p align="center">
@@ -213,6 +224,12 @@ npx @deepseek-ai/dsh plugin --profile desktop add github:xx529/dsh-trace-inspect
 ```
 
 > 使用 Web profile 时把 `--profile desktop` 换成 `--profile web`。
+>
+> 也可以安装当前 Release 的预构建 tarball：
+>
+> ```sh
+> npx @deepseek-ai/dsh plugin --profile desktop add "https://github.com/xx529/dsh-trace-inspect/releases/download/v0.12.27/dsh-trace-inspect-0.12.27.tgz"
+> ```
 >
 > ℹ️ **本仓库未发布到 npm**：`dsh-turn-outline` 是上游 Andor-Z 的包的 npm 名（那是另一个插件，不含本仓库的详情增强）。请用上面的 GitHub 安装方式，或从源码本地打包安装。
 >
@@ -300,6 +317,8 @@ client（浏览器）  inject: ['sessions','uiConversation','betterSidebar']（�
 | 引擎 / peer | `engines.dsh: "<0.4.0 \|\| >=0.3.0-rc.5 <0.4.0"`、`engines.node: ">=18"`；`dsh-better-sidebar`（可选 peer，`>=0.17.0`；未装则 inert）、`react`（`^18.2.0 \|\| ^19.0.0`，DSH client 种子注入） |
 | 构建 | TypeScript + esbuild，无运行时 npm 依赖 |
 | 测试 | vitest 731 用例 / 27 文件（fold / folder / detail / wire / json-tree / markdown / zoom / attachment / detail-styles / jump / tab / host / desc-inject + 两组独立对抗验收） |
+
+> 0.12.27（2026-12-26）起 `engines.dsh` 已包含 `>=0.3.0-rc.5 <0.4.0` 分支；运行宿主实读 DSH 0.3.0-rc.5，`include:trace-inspect` 与 `include:trace-inspect-desc` 均 active，rc.5 实机 UI 冒烟页签正常。
 
 ## 开发
 
