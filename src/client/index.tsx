@@ -197,6 +197,10 @@ export function apply(ctx: {
       tab: { id: string }
       visible: boolean
     }) => React.createElement(TrailTab, {
+      // DSH can reuse the same component seat across session switches; the
+      // key makes a switch a real remount so no old turns, filters, open
+      // detail bands or in-flight requests can survive into the new session.
+      key: props.scope?.sessionId ?? '',
       ctx: props.ctx,
       scope: props.scope,
       visible: props.visible === true,

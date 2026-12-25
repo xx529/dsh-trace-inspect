@@ -1295,6 +1295,9 @@ export function TrailTab(props: TrailTabProps): React.ReactElement | null {
   /** Expanded step seqs (inline detail band). Each click toggles only its own row. */
   const [openSeqs, setOpenSeqs] = React.useState<ReadonlySet<number>>(() => new Set<number>())
   const listRef = React.useRef<HTMLDivElement | null>(null)
+  /** Latest session id for async continuations (jump) to compare against. */
+  const sessionIdRef = React.useRef(sessionId)
+  sessionIdRef.current = sessionId
   /**
    * v0.10.28: when a toggle makes the list shorter than the current scroll
    * offset (collapsing a turn near the end), the browser clamps `scrollTop`
@@ -1708,10 +1711,13 @@ export function TrailTab(props: TrailTabProps): React.ReactElement | null {
   // session: a re-render must never re-trigger every open step's request.
   const fetcherRef = React.useRef<FetchToolDetail>(props.fetchToolDetailOverride ?? fetchToolDetail)
   fetcherRef.current = props.fetchToolDetailOverride ?? fetchToolDetail
-  const detailInflight = React.useRef(new Map<number, Promise<ToolDetailResult>>())
+  const detailInflight = React.useRef(new Map<string, Promise<ToolDetailResult>>())
   /** Load a step's full detail, joining an identical in-flight request. */
   const loadDetail = React.useCallback((seq: number): Promise<ToolDetailResult> => {
-    const pending = detailInflight.current.get(seq)
+    // Seq numbers are per session: keying the in-flight map by seq alone
+    // could hand the NEW session's step the PREVIOUS session's pending bytes.
+    const key = `${sessionId}:${seq}`
+    const pending = detailInflight.current.get(key)
     if (pending !== undefined) return pending
     const request = (async (): Promise<ToolDetailResult> => {
       try {
@@ -1720,10 +1726,10 @@ export function TrailTab(props: TrailTabProps): React.ReactElement | null {
         // fetchToolDetail never rejects; a foreign override might.
         return { ok: false, reason: 'network' }
       } finally {
-        detailInflight.current.delete(seq)
+        detailInflight.current.delete(key)
       }
     })()
-    detailInflight.current.set(seq, request)
+    detailInflight.current.set(key, request)
     return request
   }, [sessionId])
 
@@ -1733,6 +1739,19 @@ export function TrailTab(props: TrailTabProps): React.ReactElement | null {
     setOpenSeqs(new Set<number>())
     setQuery('')
     setExpandedTurns(null)
+    // Filter / search / expansion choices and transient jump state belong to
+    // the session that produced them. Keeping them would hide rows of the
+    // new session or resurrect another session's expanded detail bands.
+    setFilter('all')
+    setShowFullTurn(new Set<string>())
+    setActiveTurnId(null)
+    setJumpMessage(null)
+    setJumping(null)
+    setJumpPages(0)
+    setFollowPaused(false)
+    jumpingRef.current = false
+    olderAnchorRef.current = null
+    pendingScrollRef.current = null
   }, [sessionId])
   React.useEffect(() => {
     if (visible) return
@@ -1757,6 +1776,7 @@ export function TrailTab(props: TrailTabProps): React.ReactElement | null {
 
   const doJump = React.useCallback(async (target: JumpTarget, turn: TrailTurn): Promise<void> => {
     if (jumpingRef.current) return // ignore re-entry while a jump is in flight
+    const jumpSessionId = sessionId
     setActiveTurnId(turnByIdentity(turn))
     if (sessionForJump === null) {
       setJumpMessage(t(lang, 'jumpFailed') as string)
@@ -1771,6 +1791,9 @@ export function TrailTab(props: TrailTabProps): React.ReactElement | null {
       onProgress: (pages) => setJumpPages(pages),
       ...(conversationForJump !== undefined ? { conversation: conversationForJump } : {}),
     })
+    // The session may have changed while the jump was paging: its result is
+    // about the old session and must not touch the new panel's state.
+    if (sessionIdRef.current !== jumpSessionId) return
     jumpingRef.current = false
     setJumping(null)
     if (outcome.ok) {
@@ -1778,7 +1801,7 @@ export function TrailTab(props: TrailTabProps): React.ReactElement | null {
     } else {
       setJumpMessage(t(lang, 'jumpFailed') as string)
     }
-  }, [sessionForJump, conversationForJump, lang])
+  }, [sessionForJump, conversationForJump, lang, sessionId])
 
   // The jump result is a transient hint on the status bar, not a new state.
   React.useEffect(() => {
@@ -2135,7 +2158,7 @@ export function TrailTab(props: TrailTabProps): React.ReactElement | null {
           : null}
         {visibleTurns.map((turn, index) => (
           <TurnRow
-            key={turnByIdentity(turn)}
+            key={`${sessionId}:${turnByIdentity(turn)}`}
             turn={turn}
             index={index}
             expanded={isTurnExpanded(turnByIdentity(turn), index)}

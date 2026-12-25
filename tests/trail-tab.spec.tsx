@@ -2719,6 +2719,359 @@ describe('TrailTab — session window source (v0.12.1)', () => {
   })
 })
 
+// ── v0.12.26 — session switch synchronization ────────────────────────────
+//
+// DSH keeps each visited right-sidebar session view mounted and hidden while
+// another session is selected. The session's event window keeps moving in the
+// background, so on re-show the feed's snapshot carries a NEWER revision than
+// the folder that was last folded. `change` is only the latest delta — trusting
+// its `append` entries after such a gap drops every event in between and can
+// append a bare `turn/end` as a phantom 「0 步 0 工具」 turn. These tests pin the
+// visibility-gap repair, the session-id isolation and the rapid-switch races.
+describe('TrailTab — session switch sync (v0.12.26)', () => {
+  type Entry = { type: 'event'; event: Ev }
+  const entry = (event: Ev): Entry => ({ type: 'event', event })
+  const turnAt = (turn: number, base: number): Ev[] => [
+    user(base, `q${turn}`),
+    turnStart(base + 1, turn),
+    ev('tool/call', base + 2, { name: 'bash', arguments: 'echo hi', callId: `c${base + 2}` }),
+    stepEnd(base + 3, turn, 1),
+    assistant(base + 4, `a${turn}`),
+    stepEnd(base + 5, turn, 2),
+    turnEnd(base + 6, turn),
+  ]
+
+  /** A faithful session window feed: one revision per publish, `change` = the last delta. */
+  const makeWindow = (initial: Ev[], hasMore = false, initialRevision = 1) => {
+    const feedListeners = new Set<() => void>()
+    const sessionListeners = new Set<() => void>()
+    const state = {
+      entries: initial.map(entry) as Entry[],
+      hasMore,
+      revision: initialRevision,
+      change: { kind: 'replace', entries: initial.map(entry) as Entry[] } as {
+        kind: string
+        entries?: Entry[]
+      },
+    }
+    const sessionState = { hasMore, loadingOlder: false, openState: 'open' as string, openError: null as unknown }
+    const feed = {
+      subscribe: (listener: () => void) => { feedListeners.add(listener); return () => { feedListeners.delete(listener) } },
+      getSnapshot: () => state,
+    }
+    const session = {
+      subscribe: (listener: () => void) => { sessionListeners.add(listener); return () => { sessionListeners.delete(listener) } },
+      getSnapshot: () => sessionState,
+      loadOlder: async (): Promise<void> => {},
+    }
+    const binding = { session, eventSource: feed }
+    const notify = (): void => {
+      for (const listener of [...feedListeners]) listener()
+      for (const listener of [...sessionListeners]) listener()
+    }
+    const publish = (next: Ev[], change: { kind: string; entries?: Ev[] }): void => {
+      state.entries = next.map(entry)
+      state.revision += 1
+      state.change = { kind: change.kind, ...(change.entries === undefined ? {} : { entries: change.entries.map(entry) }) }
+      notify()
+    }
+    return {
+      feed,
+      session,
+      sessionState,
+      /** Every event is its own append publish, exactly like MutableSessionEventSource. */
+      append: (...events: Ev[]): void => {
+        for (const event of events) {
+          publish([...state.entries.map((e) => e.event), event], { kind: 'append', entries: [event] })
+        }
+      },
+      replace: (next: Ev[]): void => { publish(next, { kind: 'replace', entries: next }) },
+      setOpenState: (openState: string, openError: unknown = null): void => {
+        sessionState.openState = openState
+        sessionState.openError = openError
+        for (const listener of [...sessionListeners]) listener()
+      },
+      sessions: { binding: (): typeof binding => binding },
+    }
+  }
+
+  const ctxFor = (sessions: unknown): { get: (name: string) => unknown } => ({
+    get: (name: string) => (name === 'sessions' ? sessions : undefined),
+  })
+
+  it('folds the whole window after events arrived while the tab was hidden (no phantom turn)', async () => {
+    const win = makeWindow([...turnAt(1, 1), ...turnAt(2, 8)])
+    const fetchEventsOverride = vi.fn(async (): Promise<{ events: SessionEventLike[] }> => ({ events: [] }))
+    const props = {
+      ctx: ctxFor(win.sessions),
+      scope: { sessionId: 's1' },
+      tab: { id: 'trace-inspect' },
+      fetchEventsOverride,
+    }
+    const view = render(<TrailTab {...props} visible />)
+    await waitFor(() => { expect(screen.getAllByTestId('ttl-turn')).toHaveLength(2) })
+
+    // Another session becomes current: this session's view stays mounted but hidden.
+    view.rerender(<TrailTab {...props} visible={false} />)
+    act(() => {
+      // Three new turns land while nobody is looking.
+      win.append(...turnAt(3, 15))
+      win.append(...turnAt(4, 22))
+      win.append(...turnAt(5, 29))
+    })
+    // ... and switch back: the visibility flip activates the same hook state.
+    view.rerender(<TrailTab {...props} visible />)
+    await waitFor(() => { expect(screen.getAllByTestId('ttl-turn')).toHaveLength(5) })
+    expect(screen.getAllByTestId('ttl-turn-tag').map((el) => el.textContent)).toEqual(['#1', '#2', '#3', '#4', '#5'])
+    // Every turn carries its two native step/end counts: no 0-step phantom card.
+    expect(screen.getAllByTestId('ttl-steps-count').map((el) => el.textContent)).toEqual([
+      '2 steps', '2 steps', '2 steps', '2 steps', '2 steps',
+    ])
+    expect(fetchEventsOverride).not.toHaveBeenCalled()
+  })
+
+  it('switches the open panel to the selected session and follows only its feed', async () => {
+    const first = makeWindow([...turnAt(1, 1), ...turnAt(2, 8)])
+    const second = makeWindow([...turnAt(11, 50), ...turnAt(12, 57)])
+    const sessions = {
+      binding: (id: string) => (id === 's1' ? first.sessions.binding() : id === 's2' ? second.sessions.binding() : undefined),
+    }
+    const fetchEventsOverride = vi.fn(async (): Promise<{ events: SessionEventLike[] }> => ({ events: [] }))
+    const props = (sessionId: string): React.ReactElement => (
+      <TrailTab
+        ctx={ctxFor(sessions)}
+        scope={{ sessionId }}
+        visible
+        tab={{ id: 'trace-inspect' }}
+        fetchEventsOverride={fetchEventsOverride}
+      />
+    )
+    const view = render(props('s1'))
+    await waitFor(() => { expect(screen.getAllByTestId('ttl-turn-tag').map((el) => el.textContent)).toEqual(['#1', '#2']) })
+    expect(screen.getByTestId('ttl-count').textContent).toBe('2 turns 4 steps 2 tools')
+
+    view.rerender(props('s2'))
+    await waitFor(() => { expect(screen.getAllByTestId('ttl-turn-tag').map((el) => el.textContent)).toEqual(['#11', '#12']) })
+    expect(screen.queryByText('#1')).toBeNull()
+    expect(screen.queryByText('#2')).toBeNull()
+    expect(screen.getByTestId('ttl-count').textContent).toBe('2 turns 4 steps 2 tools')
+
+    // The old session's feed keeps producing events after the switch: none of
+    // them may leak into the selected session's panel.
+    act(() => { first.append(...turnAt(3, 15)) })
+    expect(screen.getAllByTestId('ttl-turn-tag').map((el) => el.textContent)).toEqual(['#11', '#12'])
+
+    // The selected session's own new turn lands live, without any route pull.
+    act(() => { second.append(...turnAt(13, 64)) })
+    await waitFor(() => {
+      expect(screen.getAllByTestId('ttl-turn-tag').map((el) => el.textContent)).toEqual(['#11', '#12', '#13'])
+    })
+    expect(screen.getByTestId('ttl-count').textContent).toBe('3 turns 6 steps 3 tools')
+    expect(fetchEventsOverride).not.toHaveBeenCalled()
+  })
+
+  it('updates when the session is switched while closed and the tab is opened afterwards', async () => {
+    const first = makeWindow([...turnAt(1, 1)])
+    const second = makeWindow([...turnAt(21, 100), ...turnAt(22, 108)])
+    const sessions = {
+      binding: (id: string) => (id === 's1' ? first.sessions.binding() : id === 's2' ? second.sessions.binding() : undefined),
+    }
+    const fetchEventsOverride = vi.fn(async (): Promise<{ events: SessionEventLike[] }> => ({ events: [] }))
+    const props = (sessionId: string, visible: boolean): React.ReactElement => (
+      <TrailTab
+        ctx={ctxFor(sessions)}
+        scope={{ sessionId }}
+        visible={visible}
+        tab={{ id: 'trace-inspect' }}
+        fetchEventsOverride={fetchEventsOverride}
+      />
+    )
+    const view = render(props('s1', true))
+    await waitFor(() => { expect(screen.getAllByTestId('ttl-turn-tag').map((el) => el.textContent)).toEqual(['#1']) })
+
+    // Switch away while the tab is closed, then open it in the new session.
+    view.rerender(props('s2', false))
+    expect(screen.queryByTestId('ttl-root')).toBeNull()
+    view.rerender(props('s2', true))
+    await waitFor(() => { expect(screen.getAllByTestId('ttl-turn-tag').map((el) => el.textContent)).toEqual(['#21', '#22']) })
+    expect(screen.queryByText('#1')).toBeNull()
+    expect(screen.getByTestId('ttl-count').textContent).toBe('2 turns 4 steps 2 tools')
+    expect(fetchEventsOverride).not.toHaveBeenCalled()
+  })
+
+  it('keeps the last session when several route switches overlap', async () => {
+    const pending = new Map<string, {
+      resolve: (page: { events: SessionEventLike[]; hasOlder?: boolean }) => void
+      reject: (error: unknown) => void
+    }>()
+    const fetchEvents = vi.fn((sessionId: string): Promise<{ events: SessionEventLike[]; hasOlder?: boolean }> =>
+      new Promise((resolve, reject) => { pending.set(sessionId, { resolve, reject }) }))
+    const props = (sessionId: string): React.ReactElement => (
+      <TrailTab
+        ctx={ctxFor(undefined)}
+        scope={{ sessionId }}
+        visible
+        tab={{ id: 'trace-inspect' }}
+        fetchEventsOverride={fetchEvents}
+      />
+    )
+    const view = render(props('s1'))
+    await waitFor(() => { expect(pending.has('s1')).toBe(true) })
+    view.rerender(props('s2'))
+    await waitFor(() => { expect(pending.has('s2')).toBe(true) })
+    view.rerender(props('s3'))
+    await waitFor(() => { expect(pending.has('s3')).toBe(true) })
+
+    await act(async () => {
+      pending.get('s1')?.reject(new Error('stale s1 failure'))
+      pending.get('s2')?.resolve({ events: turnAt(2, 8) as SessionEventLike[], hasOlder: false })
+      pending.get('s3')?.resolve({ events: turnAt(31, 60) as SessionEventLike[], hasOlder: false })
+      await Promise.resolve()
+    })
+    await waitFor(() => { expect(screen.getAllByTestId('ttl-turn-tag').map((el) => el.textContent)).toEqual(['#31']) })
+    expect(screen.queryByTestId('ttl-error')).toBeNull()
+    expect(screen.queryByText('#2')).toBeNull()
+  })
+
+  it('ignores a stale route failure after the new session took the window path', async () => {
+    let rejectFirst: ((error: unknown) => void) | undefined
+    const fetchEvents = vi.fn((sessionId: string): Promise<{ events: SessionEventLike[]; hasOlder?: boolean }> => {
+      if (sessionId === 's1') {
+        return new Promise((_resolve, reject) => { rejectFirst = reject })
+      }
+      return Promise.resolve({ events: [], hasOlder: false })
+    })
+    const second = makeWindow([], false, 0)
+    second.sessionState.openState = 'loading'
+    const firstView = render(
+      <TrailTab
+        ctx={ctxFor(undefined)}
+        scope={{ sessionId: 's1' }}
+        visible
+        tab={{ id: 'trace-inspect' }}
+        fetchEventsOverride={fetchEvents}
+      />,
+    )
+    await waitFor(() => { expect(rejectFirst).toBeDefined() })
+
+    firstView.rerender(
+      <TrailTab
+        ctx={ctxFor(second.sessions)}
+        scope={{ sessionId: 's2' }}
+        visible
+        tab={{ id: 'trace-inspect' }}
+        fetchEventsOverride={fetchEvents}
+      />,
+    )
+    await waitFor(() => { expect(screen.getByTestId('ttl-status')).toBeTruthy() })
+    await act(async () => {
+      rejectFirst?.(new Error('stale s1 failure'))
+      await Promise.resolve()
+    })
+    expect(screen.queryByTestId('ttl-error')).toBeNull()
+    expect(screen.getByTestId('ttl-status')).toBeTruthy()
+    expect(screen.queryByTestId('ttl-turn')).toBeNull()
+  })
+
+  it('shows loading, error and the true empty state for the new session without leftovers', async () => {
+    const first = makeWindow([...turnAt(1, 1)])
+    const loading = makeWindow([], false, 0)
+    loading.sessionState.openState = 'loading'
+    const empty = makeWindow([], false, 1)
+    const byId: Record<string, ReturnType<typeof makeWindow>> = { s1: first, s2: loading, s3: empty }
+    const sessions = { binding: (id: string) => byId[id]?.sessions.binding() }
+    const props = (sessionId: string): React.ReactElement => (
+      <TrailTab
+        ctx={ctxFor(sessions)}
+        scope={{ sessionId }}
+        visible
+        tab={{ id: 'trace-inspect' }}
+        fetchEventsOverride={async (): Promise<{ events: SessionEventLike[] }> => ({ events: [] })}
+      />
+    )
+    const view = render(props('s1'))
+    await waitFor(() => { expect(screen.getAllByTestId('ttl-turn-tag').map((el) => el.textContent)).toEqual(['#1']) })
+
+    view.rerender(props('s2'))
+    expect(screen.getByTestId('ttl-status')).toBeTruthy()
+    expect(screen.queryByTestId('ttl-turn')).toBeNull()
+    expect(screen.queryByTestId('ttl-empty')).toBeNull()
+
+    act(() => { loading.setOpenState('error', { message: 'open failed for s2' }) })
+    await waitFor(() => { expect(screen.getByTestId('ttl-error').textContent).toContain('open failed for s2') })
+    expect(screen.queryByTestId('ttl-turn')).toBeNull()
+    expect(screen.queryByTestId('ttl-empty')).toBeNull()
+
+    view.rerender(props('s3'))
+    await waitFor(() => { expect(screen.getByTestId('ttl-empty')).toBeTruthy() })
+    expect(screen.queryByTestId('ttl-error')).toBeNull()
+    expect(screen.queryByTestId('ttl-turn')).toBeNull()
+    expect(screen.queryByText('#1')).toBeNull()
+  })
+
+  it('does not join or display the previous session\'s in-flight full detail', async () => {
+    const clipped = (path: string): Ev[] => [
+      user(1, 'big file'),
+      turnStart(2, 1),
+      ev('tool/call', 3, { name: 'read', arguments: `{"path":"${path}"}`, argsBytes: 99999, argsTruncated: true, callId: 'c3' }),
+      ev('tool/result', 4, {
+        callId: 'c3',
+        content: [{ type: 'text', text: 'wire preview' }],
+        contentBytes: 99999,
+        contentTruncated: true,
+      }),
+      turnEnd(5, 1),
+    ]
+    const first = makeWindow(clipped('old.md'))
+    const second = makeWindow(clipped('new.md'))
+    const sessions = { binding: (id: string) => (id === 's1' ? first.sessions.binding() : second.sessions.binding()) }
+    let releaseFirst: ((result: { ok: true; items: ToolDetailItem[] }) => void) | undefined
+    const detail = vi.fn<FetchToolDetail>((sessionId: string, seqs: number[]) => {
+      if (sessionId === 's1') {
+        return new Promise((resolve) => {
+          releaseFirst = resolve
+        })
+      }
+      return Promise.resolve({
+        ok: true,
+        items: [{
+          ...FULL_DETAIL,
+          seq: seqs[0] ?? 3,
+          arguments: '{"path":"new.md","full":true}',
+          content: [{ type: 'text', text: 'new session full result' }],
+        }],
+      })
+    })
+    const props = (sessionId: string): React.ReactElement => (
+      <TrailTab
+        ctx={ctxFor(sessions)}
+        scope={{ sessionId }}
+        visible
+        tab={{ id: 'trace-inspect' }}
+        fetchEventsOverride={async (): Promise<{ events: SessionEventLike[] }> => ({ events: [] })}
+        fetchToolDetailOverride={detail}
+      />
+    )
+    const view = render(props('s1'))
+    fireEvent.click(await screen.findByTestId('ttl-step'))
+    await screen.findByTestId('ttl-detail')
+    await waitFor(() => { expect(detail).toHaveBeenCalledWith('s1', [3]) })
+
+    view.rerender(props('s2'))
+    // Both sessions use seq 3: the new row must ask s2, not join s1's promise.
+    fireEvent.click(await screen.findByTestId('ttl-step'))
+    await waitFor(() => { expect(detail).toHaveBeenCalledWith('s2', [3]) })
+    await waitFor(() => { expect(screen.getByTestId('ttl-outBlock').textContent).toContain('new session full result') })
+
+    await act(async () => {
+      releaseFirst?.({ ok: true, items: [{ ...FULL_DETAIL, content: [{ type: 'text', text: 'old session full result' }] }] })
+      await Promise.resolve()
+    })
+    expect(screen.getByTestId('ttl-outBlock').textContent).toContain('new session full result')
+    expect(screen.queryByText(/old session full result/)).toBeNull()
+  })
+})
+
 // ── v0.12.19 — loading vs true empty ─────────────────────────────────────
 //
 // The panel used to start in `idle`, which the renderer maps to the

@@ -157,6 +157,26 @@ describe('client apply — registration entry', () => {
     expect(typeof disposables[disposables.length - 1]).toBe('function')
   })
 
+  it('keys the TrailTab element by session id so a session switch remounts it', () => {
+    const registerTab = vi.fn((descriptor: unknown) => () => {})
+    const { ctx } = makeCtx('service', registerTab)
+    apply(ctx)
+    const component = descriptorOf(registerTab).component as (props: {
+      ctx: { get(name: string): unknown }
+      scope: { sessionId: string; cwd?: string }
+      tab: { id: string }
+      visible: boolean
+    }) => { key?: string | null }
+    const elementFor = (sessionId: string): { key?: string | null } => component({
+      ctx: { get: () => undefined },
+      scope: { sessionId },
+      tab: { id: 'trace-inspect' },
+      visible: true,
+    })
+    expect(elementFor('s1').key).toBe('s1')
+    expect(elementFor('s2').key).toBe('s2')
+  })
+
   it('declares the first-turn auto-open switch as a plugin-owned setting', () => {
     // v0.10.39: the switch must be a `pluginToggles` row (persisted in
     // prefs.pluginSettings['trace-inspect']), NOT a host `toggles` row — host

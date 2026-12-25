@@ -309,6 +309,17 @@ export function useTrail(
   const windowReadyRef = React.useRef(false)
   const initializingRef = React.useRef(false)
   const pendingRefreshRef = React.useRef(false)
+  /**
+   * Window path: the revision of the snapshot folded into `folderRef`, and
+   * the feed it came from. `change` is only the LATEST delta (one appended
+   * entry, one prepend, …). While the tab is hidden its subscription is
+   * removed but the retained session feed keeps advancing, so on re-show
+   * `revision` can jump by more than one: appending that last delta would
+   * drop every event in between (and a lone `turn/end` would materialize as a
+   * phantom 「0 步 0 工具」 turn). A jump therefore forces a full refold.
+   */
+  const windowRevisionRef = React.useRef<number | null>(null)
+  const windowFeedRef = React.useRef<EventSourceFaceLike | undefined>(undefined)
   const sessionIdRef = React.useRef(sessionId)
   const fetchRef = React.useRef(fetchEvents)
   const requestGen = React.useRef(0)
@@ -432,12 +443,32 @@ export function useTrail(
   const applyWindowSnapshot = React.useCallback((snapshot: SessionWindowSnapshotLike | undefined): void => {
     if (snapshot === undefined) return
     sessionHasMoreRef.current = snapshot.hasMore === true
+    const revision = typeof snapshot.revision === 'number' && Number.isFinite(snapshot.revision)
+      ? snapshot.revision
+      : null
+    const feed = feedRef.current
+    // A delta is only trustworthy when it is the IMMEDIATELY next revision of
+    // the same feed/folder we already folded. Anything else (first snapshot
+    // of an activation, a revision jump after a hidden gap, a re-subscribed
+    // new feed, a refresh) refolds the authoritative entries instead.
+    const contiguous = revision !== null
+      && windowRevisionRef.current !== null
+      && revision === windowRevisionRef.current + 1
+      && windowFeedRef.current === feed
     const change = snapshot.change
-    if (change !== undefined && change.kind === 'append' && Array.isArray(change.entries)) {
+    if (
+      contiguous
+      && folderRef.current !== null
+      && change !== undefined
+      && change.kind === 'append'
+      && Array.isArray(change.entries)
+    ) {
       appendWindow(change.entries)
     } else {
       rebuildWindow(windowEventsOf(snapshot.entries))
     }
+    windowFeedRef.current = feed
+    windowRevisionRef.current = revision
     syncHasOlder()
     // The opening page always bumps `revision` past 0 (a genuinely empty
     // session publishes revision 1 with its seed events); revision 0 is the
@@ -787,6 +818,7 @@ export function useTrail(
    */
   const schedulePull = React.useCallback((): void => {
     if (windowModeRef.current) return // the window feed pushes changes itself
+    if (!visibleRef.current) return
     if (initializingRef.current) {
       pendingRefreshRef.current = true
       return
@@ -802,6 +834,7 @@ export function useTrail(
     if (throttleTimer.current !== null) return
     throttleTimer.current = window.setTimeout(() => {
       throttleTimer.current = null
+      if (!visibleRef.current) return
       lastPullAt.current = Date.now()
       refreshRoute()
     }, MIN_GAP - since)
@@ -811,9 +844,36 @@ export function useTrail(
     schedulePullRef.current = schedulePull
   }, [schedulePull])
 
+  // Going invisible ends the active subscription; drop queued route pulls too
+  // so a hidden panel cannot race a later show with stale work.
+  React.useEffect(() => {
+    if (visible) return
+    if (throttleTimer.current !== null) {
+      window.clearTimeout(throttleTimer.current)
+      throttleTimer.current = null
+    }
+  }, [visible])
+
   // Session switch: reset the accumulator.
   React.useEffect(() => {
     sessionIdRef.current = sessionId
+    // Invalidate every in-flight route request (success AND failure) and any
+    // queued work from the previous session before the new activation starts.
+    requestGen.current += 1
+    if (throttleTimer.current !== null) {
+      window.clearTimeout(throttleTimer.current)
+      throttleTimer.current = null
+    }
+    if (publishTimer.current !== null) {
+      window.clearTimeout(publishTimer.current)
+      publishTimer.current = null
+    }
+    lastPullAt.current = 0
+    windowModeRef.current = false
+    feedRef.current = undefined
+    sessionRef.current = undefined
+    windowRevisionRef.current = null
+    windowFeedRef.current = undefined
     folderRef.current = null
     routeWindowRef.current = []
     windowEventsRef.current = []
@@ -894,6 +954,10 @@ export function useTrail(
     sessionRef.current = session
 
     if (windowMode && feed !== undefined && session !== undefined) {
+      // Re-activation proves nothing about the window yet: a fresh generation
+      // may still be on its revision-0 placeholder. Only a snapshot applied
+      // below can mark the panel ready/empty again.
+      windowReadyRef.current = false
       const snapshot = session.getSnapshot()
       if (snapshot !== null) applySessionSnapshot(snapshot)
       if (snapshot !== null && snapshot !== undefined && snapshot.openState !== 'open') {
@@ -902,6 +966,11 @@ export function useTrail(
           void session.open().catch(() => {})
         }
       }
+      // A fresh activation may follow a hidden stretch during which the feed
+      // advanced. Drop the delta cursor and fold the authoritative window once
+      // (the revision check above would also catch the jump).
+      windowRevisionRef.current = null
+      windowFeedRef.current = undefined
       const disposers: Array<() => void> = []
       disposers.push(feed.subscribe(() => { applyWindowSnapshot(feed.getSnapshot()) }))
       disposers.push(session.subscribe(() => { applySessionSnapshot(session.getSnapshot()) }))

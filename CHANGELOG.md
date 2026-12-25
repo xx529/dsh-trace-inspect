@@ -1,5 +1,20 @@
 # Changelog
 
+## [0.12.26] - 2026-12-25
+
+### Fixed
+
+- **切换 session 后「轮次轨迹」不再停留在旧数据**：
+  - **根因**：DSH 会保留已访问的右侧栏 session 视图并在切换后隐藏它；隐藏期间该 session 的 `eventSource` 仍继续推进，但面板已按 `visible=false` 退订。重新可见时旧逻辑把 `snapshot.change`（只保存最近一次 publish 的增量，`append.entries` 通常仅一条）直接追加到旧 `folder`，丢掉隐藏期间的所有中间事件；当最后一条恰好是孤立的 `turn/end`，还会物化出一个「0 步 0 工具」幽灵轮次（截图里 `#50–#61` 后接 `#79` 即由此产生）。
+  - **窗口折叠按 revision 连续性**：`useTrail` 记录已折入的 `revision` 与 feed 身份；只有同一 feed 的 `revision + 1` 才走 `append` 增量，任何 revision 跳跃、新 feed 或重新激活都从 `snapshot.entries` 全量重折。激活时重置 `windowReady`，revision 0 占位仍显示加载态而不是假空白。
+  - **切换清理与竞态**：session 变化立即递增 `requestGen` 使旧 route 请求（成功或失败）失效，清空旧 timer / `windowMode` / feed / session / revision 状态；隐藏时停止排队的 route pull。`TrailTab` 以 `scope.sessionId` 作为 React key 由 `index.tsx` 整体重挂载，直接复用实例时也重置筛选、搜索、展开、跳转状态；按需详情在途表改用 `sessionId:seq` 分桶，跳转异步结果校验 session，避免旧 session 污染新 session。
+  - 切换后的加载中 / 出错 / 真正为空三态分别展示，不残留上一会话的轮次、统计或展开详情。
+
+### Verification
+
+- 新增 `tests/trail-tab.spec.tsx` 会话同步回归 7 例：隐藏期间追加多轮后重新可见完整折叠（修复前复现为 `#1 #2 #5`，其中 `#5` 正是 0 步幽灵轮）、已打开时切换只跟随新 feed、关闭后切换再打开、快速连续切换以最后一次为准、旧 route 失败不覆盖新窗口会话、加载/错误/真空三态无残留、同 seq 详情在途请求按 session 隔离；`tests/client-apply.spec.tsx` 锁定 sessionId key。
+- 全量 **739 例 / 27 文件**通过；`pnpm typecheck` 0；`pnpm build`、`pnpm check:lib` 通过。
+
 ## [0.12.25] - 2026-12-22
 
 ### Changed
