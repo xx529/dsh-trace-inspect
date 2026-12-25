@@ -217,6 +217,8 @@ npx @deepseek-ai/dsh plugin --profile desktop add github:xx529/dsh-trace-inspect
 > ℹ️ **本仓库未发布到 npm**：`dsh-turn-outline` 是上游 Andor-Z 的包的 npm 名（那是另一个插件，不含本仓库的详情增强）。请用上面的 GitHub 安装方式，或从源码本地打包安装。
 >
 > ℹ️ **版本线说明**：**0.3.0 起以 DSH 0.2.0-rc.x 为主线**（DSH Desktop 2.0.17 内置运行时 + better-sidebar 0.24.1 实测联调；跳回走 `uiConversation` 会话视图注册表，host live 路径用 `snapshotEvents()`）。**0.12.23 起同时适配 DSH 0.3.0-rc.3**：`desc-inject` 改用 0.3 的层表/`getAll/get` 可见性接口，`engines.dsh` 为 `<0.4.0`、React peer 接受 18/19；已在 DSH 0.3.0-rc.3 隔离 profile 实机验证通过（2026-12-19）：真实 rc3 `ToolsService` 影子工具/可见性探针 12/12，右侧栏「轮次轨迹」页签实际渲染当前会话轮次且无控制台错误（辅助 `better-sidebar@0.35.1`；临时 Node 24.22.3 + 临时 DSH/profile，未改当前 desktop profile）。0.1.x 线继续回退兼容——**better-sidebar 0.18.0 + DSH 0.1.2-rc.1** 与 **better-sidebar 0.17.1 + DSH 0.1.1-rc.x（stable）**：旧宿主上插件自动走旧快照跳转与 `.events` live 路径，无需任何配置。注意 better-sidebar 0.18.0 仅支持 DSH 0.1.2-rc.1+：更旧的 stable 宿主（0.1.0-rc.8 ~ 0.1.1-rc.2）请固定安装 `dsh-better-sidebar@0.17.1`。
+>
+> **DSH 0.3.0-rc.5（2026-12-26，0.12.27）**：运行宿主实读 `0.3.0-rc.5`，`include:trace-inspect` 与 `include:trace-inspect-desc` 均 active；上游 rc.5 实机 UI 冒烟「轮次轨迹」页签正常。`engines.dsh` 显式补 `>=0.3.0-rc.5 <0.4.0` 段（`<0.4.0 || >=0.3.0-rc.5 <0.4.0`）。仅元数据，无运行时行为改动。
 
 ### 方式二：源码本地安装（开发 / 离线）
 
@@ -295,7 +297,7 @@ client（浏览器）  inject: ['sessions','uiConversation','betterSidebar']（�
 |---|---|
 | 平台（主线） | DSH 0.2.0-rc.x（DSH Desktop 2.0.17 内置运行时实测；web/desktop profile）；DSH 0.3.0-rc.3（0.12.23 适配：已在 DSH 0.3.0-rc.3 隔离 profile 实机验证通过，2026-12-19：`desc-inject` 探针 12/12 + 「轮次轨迹」页签实际渲染无错误；辅助 better-sidebar 0.35.1） |
 | 平台（回退兼容） | DSH 0.1.2-rc.1 / 0.1.1-rc.x（stable 线） |
-| 引擎 / peer | `engines.dsh: "<0.4.0"`、`engines.node: ">=18"`；`dsh-better-sidebar`（可选 peer，`>=0.17.0`；未装则 inert）、`react`（`^18.2.0 \|\| ^19.0.0`，DSH client 种子注入） |
+| 引擎 / peer | `engines.dsh: "<0.4.0 \|\| >=0.3.0-rc.5 <0.4.0"`、`engines.node: ">=18"`；`dsh-better-sidebar`（可选 peer，`>=0.17.0`；未装则 inert）、`react`（`^18.2.0 \|\| ^19.0.0`，DSH client 种子注入） |
 | 构建 | TypeScript + esbuild，无运行时 npm 依赖 |
 | 测试 | vitest 731 用例 / 27 文件（fold / folder / detail / wire / json-tree / markdown / zoom / attachment / detail-styles / jump / tab / host / desc-inject + 两组独立对抗验收） |
 

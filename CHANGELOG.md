@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.12.27] - 2026-12-26
+
+### Changed
+
+- **DSH 0.3.0-rc.5 compatibility declaration.** The running host was read as `0.3.0-rc.5`; `include:trace-inspect` and `include:trace-inspect-desc` are active (fiberPhase active). Upstream rc.5 UI smoke rendered the 「轮次轨迹」 tab.
+- `engines.dsh` explicitly adds the `>=0.3.0-rc.5 <0.4.0` clause: `<0.4.0 || >=0.3.0-rc.5 <0.4.0`. The previous range already accepted `0.3.0-rc.5` under DSH's `includePrerelease: true` gate; the explicit clause also makes default-semver consumers (npm/pnpm peer checks) accept rc.5 and records rc.5 support explicitly. The upper bound stays `<0.4.0`.
+- Metadata only; no runtime behaviour changes.
+
 ## [0.12.26] - 2026-12-25
 
 ### Fixed
