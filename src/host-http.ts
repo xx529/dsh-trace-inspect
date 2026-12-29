@@ -7,11 +7,12 @@
  * Origin (when present) must name the same hostname. It mirrors DSH's own
  * /api gateway fence (api-request-trust + loopback-hostname).
  */
-import type { HttpHeadersLike, HttpRequestLike, HttpResponseLike } from './context-types'
+import type { HttpRequestLike, HttpResponseLike, WebAuthenticationRule, WebRequestHeaders } from './context-types'
 import { MAX_BODY_BYTES } from './wire'
 
 /** Read one header case-insensitively enough for the Node facade. */
-export function header(headers: HttpHeadersLike, name: string): string | undefined {
+export function header(headers: WebRequestHeaders, name: string): string | undefined {
+  if (headers instanceof Headers) return headers.get(name) ?? undefined
   const value = (headers as Record<string, unknown>)[name]
   return typeof value === 'string' ? value : undefined
 }
@@ -34,7 +35,7 @@ export function isLoopbackHostname(hostname: string): boolean {
 }
 
 /** Whether one request may reach a Host route. */
-export function isTrustedApiRequest(request: { headers: HttpHeadersLike }): boolean {
+export function isTrustedApiRequest(request: { headers: WebRequestHeaders }): boolean {
   const host = header(request.headers, 'host')
   if (host === undefined) return false
   const hostUrl = parseAuthority(host)
@@ -48,6 +49,19 @@ export function isTrustedApiRequest(request: { headers: HttpHeadersLike }): bool
     return false
   }
 }
+
+/**
+ * DSH 0.3 route auth: an omitted policy defaults to `required`, and a
+ * credential-less loopback call (dsh-commander's tool-audit POST) is then
+ * answered 401 before the handler's own fence can run. These routes are
+ * loopback-only by design and already carry that fence in the handler, so
+ * admit exactly the requests the fence would admit and deny the rest at
+ * admission (a `deny` answer never reaches an authorize listener). DSH 0.2
+ * ignores the field and keeps using the handler fence alone.
+ */
+export const loopbackRouteAuth: WebAuthenticationRule = (request) => (
+  isTrustedApiRequest(request) ? 'anonymous' : 'deny'
+)
 
 /** Write one JSON response (content-length + utf-8). */
 export function sendJson(res: HttpResponseLike, status: number, body: unknown): void {

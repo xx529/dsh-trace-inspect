@@ -5,7 +5,15 @@
 import { describe, expect, it, vi } from 'vitest'
 import { apply, ATTACHMENT_PATH, EVENTS_PATH, isTrustedApiRequest, PROBE_TTL_MS, TOOL_DETAIL_PATH } from '../src/index'
 import { PAGE_BUDGET_BYTES, PAGE_SIZE } from '../src/wire'
-import type { HostCtx, HttpHeadersLike, HttpRequestLike, HttpResponseLike, SessionEventLike } from '../src/context-types'
+import type {
+  HostCtx,
+  HttpHeadersLike,
+  HttpRequestLike,
+  HttpResponseLike,
+  SessionEventLike,
+  WebAuthenticationRule,
+} from '../src/context-types'
+import { dsh030Admission } from './dsh-webserver-gate'
 
 const events = (): SessionEventLike[] => [
   { type: 'user/message', seq: 1, data: { content: 'a' } },
@@ -17,14 +25,23 @@ const snapshot = { events: events() }
 
 type Handler = (req: HttpRequestLike, res: HttpResponseLike) => Promise<void>
 
-function fakeCtx(overrides: Partial<HostCtx> = {}): HostCtx & { captured: Handler[]; paths: string[] } {
+interface RegisteredRoute {
+  kind: string
+  path: string
+  auth?: WebAuthenticationRule
+  handler: Handler
+}
+
+function fakeCtx(overrides: Partial<HostCtx> = {}): HostCtx & { captured: Handler[]; paths: string[]; registered: RegisteredRoute[] } {
   const captured: Handler[] = []
   const paths: string[] = []
+  const registered: RegisteredRoute[] = []
   const ctx: HostCtx = {
     webServer: {
       register: (route) => {
         paths.push(route.path)
         captured.push(route.handler as Handler)
+        registered.push(route as unknown as RegisteredRoute)
       },
     },
     sessionQuery: {
@@ -34,7 +51,7 @@ function fakeCtx(overrides: Partial<HostCtx> = {}): HostCtx & { captured: Handle
     effect: (fn) => fn(),
     ...overrides,
   }
-  return Object.assign(ctx, { captured, paths })
+  return Object.assign(ctx, { captured, paths, registered })
 }
 
 interface ReqOverrides {
@@ -99,6 +116,47 @@ describe('route table (v0.5.0)', () => {
     expect(ctx.paths[0]).toBe('/trace-inspect/api/events')
     expect(ATTACHMENT_PATH).toBe('/trace-inspect/api/attachment')
     expect(TOOL_DETAIL_PATH).toBe('/trace-inspect/api/tool-detail')
+  })
+
+  it('DSH 0.3 gate: every declared route admits a no-cookie loopback call and refuses untrusted sources', () => {
+    const ctx = fakeCtx()
+    apply(ctx)
+    for (const out of [EVENTS_PATH, ATTACHMENT_PATH, TOOL_DETAIL_PATH]) {
+      const route = ctx.registered.find(value => value.path === out)
+      expect(route).toBeDefined()
+      const auth = route?.auth
+      expect(typeof auth).toBe('function')
+      const policy = (headers: HttpHeadersLike): string => (
+        typeof auth === 'function' ? auth({ headers }) : auth ?? 'required'
+      )
+      expect(policy({ host: '127.0.0.1:43120' })).toBe('anonymous')
+      expect(policy({ host: '[::1]:43120' })).toBe('anonymous')
+      expect(policy({ host: 'localhost:43120' })).toBe('anonymous')
+      expect(policy({ host: 'evil.example' })).toBe('deny')
+      expect(policy({ host: '127.0.0.1:43120', 'sec-fetch-site': 'cross-site' })).toBe('deny')
+      expect(policy({ host: '127.0.0.1:43120', origin: 'http://evil.example' })).toBe('deny')
+      expect(dsh030Admission(route ?? {}, { headers: { host: '127.0.0.1:43120' } })).toBeUndefined()
+      expect(dsh030Admission(route ?? {}, { headers: { host: 'evil.example' } })).toEqual({ status: 403, body: 'forbidden' })
+    }
+  })
+
+  it('DSH 0.3 gate reproduces the old 401: no auth defaults to required for a no-cookie loopback call', () => {
+    expect(dsh030Admission({}, { headers: { host: '127.0.0.1:43120' } })).toEqual({ status: 401, body: 'unauthorized' })
+    expect(dsh030Admission({ auth: 'anonymous' }, { headers: { host: '127.0.0.1:43120' } })).toBeUndefined()
+    expect(dsh030Admission({ auth: 'required' }, { headers: { host: '127.0.0.1:43120' } }, true)).toBeUndefined()
+    expect(dsh030Admission({ auth: 'deny' }, { headers: { host: '127.0.0.1:43120' } })).toEqual({ status: 403, body: 'forbidden' })
+  })
+
+  it('DSH 0.3 gate: a no-cookie loopback POST reaches the /events handler', async () => {
+    const ctx = fakeCtx()
+    apply(ctx)
+    const route = ctx.registered.find(value => value.path === EVENTS_PATH)!
+    const req = fakeReq()
+    expect(dsh030Admission(route, req)).toBeUndefined()
+    const res = fakeRes()
+    await route.handler(req, res)
+    expect(res.status).toBe(200)
+    expect(JSON.parse(res.body).events.length).toBeGreaterThan(0)
   })
 })
 

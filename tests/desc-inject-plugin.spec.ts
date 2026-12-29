@@ -11,6 +11,8 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { apply } from '../src/desc-inject/index'
 import { MARKER, PARAM_NAME } from '../src/desc-inject/schema'
 import { legacyStateDirectory, readChoice, stateDirectory, stateFile } from '../src/desc-inject/state'
+import type { WebAuthenticationRule } from '../src/context-types'
+import { dsh030Admission } from './dsh-webserver-gate'
 
 type WhenFn = (context: unknown) => boolean
 
@@ -89,6 +91,11 @@ interface Harness {
   changeTools(definitions: FakeDefinition[]): void
   run(agentValue: FakeAgent, input: string): { kind: string; text: string }
   call(method: string, url: string, body?: unknown, headers?: Record<string, string>): Promise<{ status: number; body: Record<string, unknown> }>
+  /**
+   * The same call through the DSH 0.3 WebServer admission gate: route auth is
+   * resolved first (omitted = required), then the handler runs only on allow.
+   */
+  callHost(method: string, url: string, body?: unknown, headers?: Record<string, string>, authenticated?: boolean): Promise<{ status: number; body: unknown }>
   /** Register one tool in an agent scope (a per-agent MCP server). */
   addScoped(agentId: string, value: FakeDefinition): void
   definitions: FakeDefinition[]
@@ -110,7 +117,7 @@ function harness(config: HarnessConfig = {}): Harness {
   const scopedTools = new Map<string, FakeDefinition[]>()
   const agentLayers = new Map<string, { tools: { has(name: string): boolean; entries(): Iterable<[string, FakeDefinition]> } }>()
   let command: { handler: (input: { agent: FakeAgent; rawInput: string }) => { kind: string; text: string } } | undefined
-  let route: { path: string; handler: (req: never, res: never) => Promise<void> } | undefined
+  let route: { path: string; auth?: WebAuthenticationRule; handler: (req: never, res: never) => Promise<void> } | undefined
 
   /** Mirrors `tools.layers`: one global table plus one table per agent scope. */
   const agentEntries = (scope: FakeAgent): Map<string, FakeDefinition> => {
@@ -207,6 +214,26 @@ function harness(config: HarnessConfig = {}): Harness {
 
   apply(ctx as never, config)
 
+  const invoke = async (method: string, url: string, body?: unknown, headers: Record<string, string> = {}) => {
+    if (route === undefined) throw new Error('audit route was not registered')
+    const request = {
+      method,
+      headers: { host: '127.0.0.1:1234', ...headers },
+      url,
+      async *[Symbol.asyncIterator]() {
+        if (body !== undefined) yield Buffer.from(JSON.stringify(body))
+      },
+    }
+    let status = 0
+    let payload: Record<string, unknown> = {}
+    const response = {
+      writeHead(value: number) { status = value },
+      end(text?: string) { payload = text === undefined ? {} : JSON.parse(text) as Record<string, unknown> },
+    }
+    await route.handler(request as never, response as never)
+    return { status, body: payload }
+  }
+
   return {
     definitions,
     addScoped(agentId: string, value: FakeDefinition) {
@@ -229,24 +256,14 @@ function harness(config: HarnessConfig = {}): Harness {
       if (command === undefined) throw new Error('command was not registered')
       return command.handler({ agent: agentValue, rawInput: input })
     },
-    async call(method, url, body, headers = {}) {
+    call(method, url, body, headers = {}) {
+      return invoke(method, url, body, headers)
+    },
+    async callHost(method, url, body, headers = {}, authenticated = false) {
       if (route === undefined) throw new Error('audit route was not registered')
-      const request = {
-        method,
-        headers: { host: '127.0.0.1:1234', ...headers },
-        url,
-        async *[Symbol.asyncIterator]() {
-          if (body !== undefined) yield Buffer.from(JSON.stringify(body))
-        },
-      }
-      let status = 0
-      let payload: Record<string, unknown> = {}
-      const response = {
-        writeHead(value: number) { status = value },
-        end(text?: string) { payload = text === undefined ? {} : JSON.parse(text) as Record<string, unknown> },
-      }
-      await route.handler(request as never, response as never)
-      return { status, body: payload }
+      const denial = dsh030Admission(route, { headers: { host: '127.0.0.1:1234', ...headers } }, authenticated)
+      if (denial !== undefined) return denial
+      return invoke(method, url, body, headers)
     },
   }
 }
@@ -451,6 +468,64 @@ describe('desc-inject plugin — audit route (first-screen switch)', () => {
       { host: 'evil.example:1234' },
     )
     expect(rejected).toEqual({ status: 403, body: { error: 'forbidden' } })
+  })
+
+  it('DSH 0.3 default-required: no-cookie loopback POST is admitted as anonymous, returns 200 and persists the choice', async () => {
+    const plugin = harness()
+    plugin.changeTools([definition('mcp__probe__probe')])
+    const session = agent('session-route-dsh03')
+    plugin.create(session)
+
+    const status = await plugin.callHost('GET', '/trace-inspect/api/tool-audit?sessionId=session-route-dsh03')
+    expect(status).toEqual({ status: 200, body: { enabled: false, sealed: false } })
+
+    const enabled = await plugin.callHost(
+      'POST',
+      '/trace-inspect/api/tool-audit?sessionId=session-route-dsh03',
+      { enabled: true },
+    )
+    expect(enabled).toEqual({ status: 200, body: { enabled: true, sealed: false } })
+    expect(readChoice('session-route-dsh03', home)).toEqual({ enabled: true })
+    expect(session.shadows).toHaveLength(1)
+  })
+
+  it('DSH 0.3 gate refuses non-loopback, cross-site and mismatched-origin calls before the handler', async () => {
+    const plugin = harness()
+    plugin.changeTools([])
+    plugin.create(agent('session-route-untrusted'))
+
+    const path = '/trace-inspect/api/tool-audit?sessionId=session-route-untrusted'
+    const foreignHost = await plugin.callHost('POST', path, { enabled: true }, { host: 'evil.example:1234' })
+    expect(foreignHost).toEqual({ status: 403, body: 'forbidden' })
+
+    const crossSite = await plugin.callHost(
+      'POST', path, { enabled: true }, { host: '127.0.0.1:1234', 'sec-fetch-site': 'cross-site' },
+    )
+    expect(crossSite).toEqual({ status: 403, body: 'forbidden' })
+
+    const foreignOrigin = await plugin.callHost(
+      'POST', path, { enabled: true }, { host: '127.0.0.1:1234', origin: 'http://evil.example' },
+    )
+    expect(foreignOrigin).toEqual({ status: 403, body: 'forbidden' })
+
+    expect(readChoice('session-route-untrusted', home)).toBeUndefined()
+  })
+
+  it('DSH 0.3 gate still answers 409 for a sealed session on a trusted loopback POST', async () => {
+    const plugin = harness()
+    plugin.changeTools([])
+    plugin.create(agent('session-route-sealed-dsh03', { events: ['turn/start'] }))
+
+    const refused = await plugin.callHost(
+      'POST',
+      '/trace-inspect/api/tool-audit?sessionId=session-route-sealed-dsh03',
+      { enabled: true },
+    )
+    expect(refused).toEqual({
+      status: 409,
+      body: { error: 'sealed', enabled: false, sealed: true },
+    })
+    expect(readChoice('session-route-sealed-dsh03', home)).toBeUndefined()
   })
 })
 

@@ -12,12 +12,31 @@ export interface SessionEventLike {
   data?: Record<string, unknown> | null
 }
 
+/** One Host WebServer route auth policy (DSH 0.3; older hosts ignore it). */
+export type WebAuthPolicy = 'anonymous' | 'required' | 'deny'
+
+/** Request header shapes an auth selector may receive (Node or Fetch `Headers`). */
+export type WebRequestHeaders = HttpHeadersLike | Headers | Readonly<Record<string, string | readonly string[] | undefined>>
+
+/** The request facts a WebServer auth selector sees. */
+export interface WebAuthRequestLike {
+  headers: WebRequestHeaders
+  method?: string
+  url?: URL
+  transport?: 'http' | 'upgrade'
+}
+
+/** Fixed route policy or a synchronous selector (DSH 0.3 `WebAuthenticationRule`). */
+export type WebAuthenticationRule = WebAuthPolicy | ((request: WebAuthRequestLike) => WebAuthPolicy)
+
 /** The host `webServer` face we consume. */
 export interface WebServerLike {
   register(route: {
     kind: 'exact'
     path: string
     handler: (req: unknown, res: unknown) => void | Promise<void>
+    /** DSH 0.3 auth policy: omitted means `required`; DSH 0.2 ignores the field. */
+    auth?: WebAuthenticationRule
   }): void
 }
 

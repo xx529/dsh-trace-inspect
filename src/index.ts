@@ -74,7 +74,7 @@ import type {
 } from './context-types'
 import { MAX_PAGE_TURNS, PAGE_TURNS } from './paging'
 import { PAGE_BUDGET_BYTES, PAGE_SIZE, projectEvent } from './wire'
-import { BODY_TOO_LARGE, header, isTrustedApiRequest, readJsonBody, sendJson } from './host-http'
+import { BODY_TOO_LARGE, header, isTrustedApiRequest, loopbackRouteAuth, readJsonBody, sendJson } from './host-http'
 export { isLoopbackHostname, isTrustedApiRequest } from './host-http'
 
 export const inject = ['webServer', 'sessionQuery', 'sessions']
@@ -356,6 +356,7 @@ export function apply(ctx: HostCtx): void {
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: EVENTS_PATH,
+    auth: loopbackRouteAuth,
     handler: async (rawReq, rawRes) => {
       const req = rawReq as HttpRequestLike
       const res = rawRes as HttpResponseLike
@@ -459,6 +460,7 @@ export function apply(ctx: HostCtx): void {
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: ATTACHMENT_PATH,
+    auth: loopbackRouteAuth,
     handler: async (rawReq, rawRes) => {
       const req = rawReq as HttpRequestLike
       const res = rawRes as HttpResponseLike
@@ -530,6 +532,7 @@ export function apply(ctx: HostCtx): void {
   ctx.effect(() => ctx.webServer.register({
     kind: 'exact',
     path: TOOL_DETAIL_PATH,
+    auth: loopbackRouteAuth,
     handler: async (rawReq, rawRes) => {
       const req = rawReq as HttpRequestLike
       const res = rawRes as HttpResponseLike

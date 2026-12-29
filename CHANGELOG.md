@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.12.28] - 2026-12-29
+
+### Fixed
+
+- **修复 DSH 0.3 下工具审计路由被默认 `auth=required` 以 401 拦截**：
+  - **根因**：DSH 0.3.0-rc.5 的 `dsh-host-webserver` 对命名路由的 `auth` 省略即按 `required` 处理；`authorize` 先跑 `webserver/authorize`（`dsh-client-connection` 的 `isTrustedRequest` 不通过 → 403，`anonymous` 放行，`required` 无 Peer → 401/503）。`src/desc-inject/index.ts` 注册的 `/trace-inspect/api/tool-audit` 未声明 auth，`dsh-commander` 换任时的本机无凭据 `node:http` POST 在进入 handler 前即被 401 `unauthorized` 拒掉，handler 内的 `isTrustedApiRequest` loopback fence 走不到。自 DSH 0.3 起（约第 49 任）所有换代 / 手动绑定新会话均缺审计；旧任 ≤48 有记录，当前第 56 任已 sealed 不能回补。
+  - **修复**：`src/host-http.ts` 新增 `loopbackRouteAuth`：`isTrustedApiRequest(request)` 为真（loopback Host + 无 cross-site 标记 + 同源 Origin）返回 `anonymous`，否则返回 `deny`（宿主直接 403，不再进入 authorize listener）；`auth` 回调的参数类型放宽为 DSH 0.3 的 `WebAuthRequestLike`（兼容 Fetch `Headers`）。`src/desc-inject/index.ts` 的 tool-audit 路由显式声明 `auth: loopbackRouteAuth`；同根因的其余三条自定义路由（`/trace-inspect/api/events`、`/attachment`、`/tool-detail`，`src/index.ts`）一并声明。四条路由 handler 内原有 loopback fence / 权限校验原样保留；DSH 0.2 的 `register` 忽略 `auth` 字段，行为不变。
+  - **生效范围**：需完全退出重开 DSH 使 Host 插件重载；只有之后的新轮换 / 新手动绑定 / 新调用会补上审计记录，已 sealed 会话与旧任不改；未改 dsh-commander 生产代码。
+
+### Verification
+
+- 新增 `tests/dsh-webserver-gate.ts`（按 rc.5 admission 语义模拟：省略 auth → required、无 cookie → 401；anonymous 放行；deny 403）。`tests/desc-inject-plugin.spec.ts` 新增 3 例：DSH 0.3 默认语义下无 cookie loopback POST 工具审计 → 200 且 state 落盘 `enabled: true`；非 loopback / cross-site / 错 Origin → 403 且不落盘；已 sealed → 409。`tests/host.spec.ts` 新增 3 例：三条路由 auth 声明与策略、默认 required 401 复现、`/events` 无 cookie loopback POST → 200。
+- 全量 **745 例 / 27 文件**通过；`pnpm typecheck` 0；`pnpm build`、`pnpm check:lib` 通过。
+- 隔离真实 DSH 0.3.0-rc.5 探针（`/tmp` 临时 DSH_HOME；真实 `dsh-host-webserver` + 真实 `api-request-trust` fence + 构建产物 `lib/desc-inject.js`；未触碰当前运行中的 DSH 会话）：修复前产物对无 cookie loopback POST 返回 **401 unauthorized**；修复后 **14/14 通过** — 无 cookie loopback POST 200 并落盘、GET 200 `enabled: true`、sealed 409、非 loopback / cross-site / 错 Origin 403、被拒请求不改状态；另用无 auth 路由复现默认 required 的 401。
+- 边界：未在真实 desktop 会话里重放整链路「换代」（需重启当前 DSH，按任务边界不自动执行）；由真实 rc.5 WebServer 探针 + 单测覆盖，安装后需用户手动完全退出重开 DSH。
+
 ## [0.12.27] - 2026-12-26
 
 ### Changed

@@ -45,8 +45,8 @@
  * executing `/desc-inject`, so mounting the switch never adds a command row to
  * the conversation transcript.
  */
-import type { HttpRequestLike, HttpResponseLike } from '../context-types'
-import { BODY_TOO_LARGE, isTrustedApiRequest, readJsonBody, sendJson } from '../host-http'
+import type { HttpRequestLike, HttpResponseLike, WebServerLike } from '../context-types'
+import { BODY_TOO_LARGE, isTrustedApiRequest, loopbackRouteAuth, readJsonBody, sendJson } from '../host-http'
 import { type ToolLayerKind, shouldInject } from './policy'
 import { type ToolOrigin, captureRegistrationStack, classifyRegistrationStack, combineOrigins } from './provenance'
 import { stripInjected, withDescriptionParameter } from './schema'
@@ -199,14 +199,6 @@ interface ToolsServiceLike {
 
 interface CommandsLike {
   register(definition: unknown): () => void
-}
-
-interface WebServerLike {
-  register(route: {
-    kind: 'exact'
-    path: string
-    handler: (req: unknown, res: unknown) => void | Promise<void>
-  }): void
 }
 
 interface HostContextLike {
@@ -943,6 +935,7 @@ export function apply(ctx: HostContextLike, config: DescInjectConfig = {}): void
     webServer.register({
       kind: 'exact',
       path: AUDIT_PATH,
+      auth: loopbackRouteAuth,
       handler: async (rawReq, rawRes) => {
         const req = rawReq as HttpRequestLike
         const res = rawRes as HttpResponseLike
