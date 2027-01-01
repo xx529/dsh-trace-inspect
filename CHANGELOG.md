@@ -7,7 +7,7 @@
 - **轮次轨迹顶部统计/筛选栏与下方列表之间增加清晰分隔**：`.ttl-summary` 的 `border-bottom` 从 `border-l1`（浅色 4% 黑 / 深色 6% 白，几乎不可见）改为 `border-l3`（浅色 12% 黑 / 深色 16% 白），并在下方加一层短模糊阴影 `0 6px 10px -8px rgba(0, 0, 0, 0.5)`，形成「硬边 + 柔和渐隐」。只改这条分隔线，未改 summary 高度 / 内边距 / 筛选 chip / 列表滚动 / 其它 UI。
   - **根因**：summary 的最后一行筛选 chip 与 `.ttl-list` 第一行内容之间只有一条与背景几乎同色的 1px `border-l1`，在用户截图所示的宽版（809px）与浅色主题下几乎融为一体。
   - **验证**：`tests/detail-styles.spec.ts` 新增边界样式断言；无头 Chrome 以真实 `TrailTab` + `trailCss` 在 809 与 360 CSS px、默认浅色 / 深色 token 下对比：深色边界线亮度 47→70（背景 35），浅色 245→224（背景 255），边界下方约 10px 柔和衰减；显著像素差异只出现在边界带，内容位置未移动。`pnpm typecheck` 通过，`pnpm test` 746 例 / 27 文件通过，`pnpm build`、`pnpm check:lib` 通过。
-  - **生效方式**：仅 client 产物（`lib/client.js`）变化；装入 desktop profile 后硬刷新（Cmd/Ctrl+Shift+R）即可，无需完整重启 DSH。当前 desktop profile 仍固定 v0.12.28，需先发布 / 重装 0.12.29 才会生效。
+  - **生效方式与发布**：仅 client 产物（`lib/client.js`）变化；已推送 `main` / tag `v0.12.29` 并发布 GitHub Release。desktop profile 已由 0.12.28 升级到 0.12.29（`plugin_manager` 返回 `application: applied`、`warnings: []`；`include:trace-inspect` 与 `include:trace-inspect-desc` 均 `fiberPhase: active`），安装产物 `lib/client.js` 的 SHA256 与仓库一致；安装后当前 DSH 窗口未手动刷新即已显示新边界。按 README 约定 client 改动亦可硬刷新（Cmd/Ctrl+Shift+R），无需完整重启 host。
 
 ## [0.12.28] - 2026-12-29
 
