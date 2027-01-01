@@ -158,7 +158,7 @@ client (browser) inject: ['sessions','uiConversation','betterSidebar'] (the latt
 | Platform (fallback-compatible) | DSH 0.1.2-rc.1 / 0.1.1-rc.x (stable line) |
 | Engines / peers | `engines.dsh: "<0.4.0 \|\| >=0.3.0-rc.5 <0.4.0"`, `engines.node: ">=18"`; `dsh-better-sidebar` (optional peer, `>=0.17.0`; inert when absent), `react` (`^18.2.0 \|\| ^19.0.0`, injected by the DSH client seed) |
 | Build | TypeScript + esbuild, no runtime npm dependencies |
-| Tests | vitest, 745 cases / 27 files (fold / folder / detail / wire / json-tree / markdown / zoom / attachment / detail-styles / jump / tab / host / desc-inject + two independent adversarial suites) |
+| Tests | vitest, 746 cases / 27 files (fold / folder / detail / wire / json-tree / markdown / zoom / attachment / detail-styles / jump / tab / host / desc-inject + two independent adversarial suites) |
 
 ## Development
 

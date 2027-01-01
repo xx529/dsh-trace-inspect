@@ -132,6 +132,8 @@
 >
 > v0.12.24：`cua_run_code` 与 `timeline_*` 工具簇新增专属图标——指针 + 点击射线（violet）/ 三节点时间线（amber），同为 24 网格 1.7px 圆头描边的内联 SVG，其余工具族不变，见 §58。
 >
+> v0.12.29：顶部「统计/筛选」栏与下方内容之间改为 `border-l3` 硬边 + 短模糊阴影，浅色 / 深色主题下都能清楚分开（此前 `border-l1` 几乎不可见）。
+>
 > v0.10.39：**首轮自动打开**——新对话发出第一条消息时，右侧栏自动展开并切到「轮次轨迹」；每个会话只自动打开一次（历史会话、手动关过都不再打扰，窄屏不触发）。开关在侧边卡片设置 → 轮次轨迹的齿轮里（默认开），见 §50。
 >
 > v0.10.38：家族筛选行按原图例校准（无下划线与胶囊；选中=文字提亮+圆点细环；名称/数字同字体同色、间距 6px），见 §49。
@@ -228,7 +230,7 @@ npx @deepseek-ai/dsh plugin --profile desktop add github:xx529/dsh-trace-inspect
 > 也可以安装当前 Release 的预构建 tarball：
 >
 > ```sh
-> npx @deepseek-ai/dsh plugin --profile desktop add "https://github.com/xx529/dsh-trace-inspect/releases/download/v0.12.28/dsh-trace-inspect-0.12.28.tgz"
+> npx @deepseek-ai/dsh plugin --profile desktop add "https://github.com/xx529/dsh-trace-inspect/releases/download/v0.12.29/dsh-trace-inspect-0.12.29.tgz"
 > ```
 >
 > ℹ️ **本仓库未发布到 npm**：`dsh-turn-outline` 是上游 Andor-Z 的包的 npm 名（那是另一个插件，不含本仓库的详情增强）。请用上面的 GitHub 安装方式，或从源码本地打包安装。
@@ -318,7 +320,7 @@ client（浏览器）  inject: ['sessions','uiConversation','betterSidebar']（�
 | 平台（回退兼容） | DSH 0.1.2-rc.1 / 0.1.1-rc.x（stable 线） |
 | 引擎 / peer | `engines.dsh: "<0.4.0 \|\| >=0.3.0-rc.5 <0.4.0"`、`engines.node: ">=18"`；`dsh-better-sidebar`（可选 peer，`>=0.17.0`；未装则 inert）、`react`（`^18.2.0 \|\| ^19.0.0`，DSH client 种子注入） |
 | 构建 | TypeScript + esbuild，无运行时 npm 依赖 |
-| 测试 | vitest 745 用例 / 27 文件（fold / folder / detail / wire / json-tree / markdown / zoom / attachment / detail-styles / jump / tab / host / desc-inject + 两组独立对抗验收） |
+| 测试 | vitest 746 用例 / 27 文件（fold / folder / detail / wire / json-tree / markdown / zoom / attachment / detail-styles / jump / tab / host / desc-inject + 两组独立对抗验收） |
 
 > 0.12.27（2026-12-26）起 `engines.dsh` 已包含 `>=0.3.0-rc.5 <0.4.0` 分支；运行宿主实读 DSH 0.3.0-rc.5，`include:trace-inspect` 与 `include:trace-inspect-desc` 均 active，rc.5 实机 UI 冒烟页签正常。
 

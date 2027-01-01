@@ -281,6 +281,15 @@ describe('v0.10.23: 展开态保留簇统计', () => {
   })
 })
 
+describe('v0.12.29: summary 与列表的交界', () => {
+  it('.ttl-summary 用可读的 border-l3 硬边 + 短模糊阴影，不再用近乎不可见的 border-l1', () => {
+    const summary = rule('.ttl-summary {')
+    expect(summary).toMatch(/border-bottom: 1px solid var\(--dsw-alias-border-l3,/)
+    expect(summary).toContain('box-shadow: 0 6px 10px -8px rgba(0, 0, 0, 0.5);')
+    expect(summary).not.toMatch(/border-bottom:[^;]*border-l1/)
+  })
+})
+
 describe('v0.10.20: 统计条与行图标共用墨色 + 数字与图标居中对齐', () => {
   it('mix 行高对齐 13px 图标网格（数字不再偏上）', () => {
     const meta = rule('.ttl-turnMeta {')
