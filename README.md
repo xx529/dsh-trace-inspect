@@ -237,6 +237,8 @@ npx @deepseek-ai/dsh plugin --profile desktop add github:xx529/dsh-trace-inspect
 >
 > ℹ️ **版本线说明**：**0.3.0 起以 DSH 0.2.0-rc.x 为主线**（DSH Desktop 2.0.17 内置运行时 + better-sidebar 0.24.1 实测联调；跳回走 `uiConversation` 会话视图注册表，host live 路径用 `snapshotEvents()`）。**0.12.23 起同时适配 DSH 0.3.0-rc.3**：`desc-inject` 改用 0.3 的层表/`getAll/get` 可见性接口，`engines.dsh` 为 `<0.4.0`、React peer 接受 18/19；已在 DSH 0.3.0-rc.3 隔离 profile 实机验证通过（2026-12-19）：真实 rc3 `ToolsService` 影子工具/可见性探针 12/12，右侧栏「轮次轨迹」页签实际渲染当前会话轮次且无控制台错误（辅助 `better-sidebar@0.35.1`；临时 Node 24.22.3 + 临时 DSH/profile，未改当前 desktop profile）。0.1.x 线继续回退兼容——**better-sidebar 0.18.0 + DSH 0.1.2-rc.1** 与 **better-sidebar 0.17.1 + DSH 0.1.1-rc.x（stable）**：旧宿主上插件自动走旧快照跳转与 `.events` live 路径，无需任何配置。注意 better-sidebar 0.18.0 仅支持 DSH 0.1.2-rc.1+：更旧的 stable 宿主（0.1.0-rc.8 ~ 0.1.1-rc.2）请固定安装 `dsh-better-sidebar@0.17.1`。
 >
+> **DSH 0.4.0-rc.2（2027-01-02，0.12.30）**：`engines.dsh` 补 `>=0.4.0-rc.2 <=0.4.0`。隔离 rc.2 实跑：Host `include:trace-inspect` / `include:trace-inspect-desc` active，`/trace-inspect/api/events`、`/trace-inspect/api/tool-audit` 200；better-sidebar 0.37.0 下轮次轨迹页签可在真实会话打开，页面无错误。无运行时行为改动。
+>
 > **DSH 0.3.0-rc.5（2026-12-26，0.12.27）**：运行宿主实读 `0.3.0-rc.5`，`include:trace-inspect` 与 `include:trace-inspect-desc` 均 active；上游 rc.5 实机 UI 冒烟「轮次轨迹」页签正常。`engines.dsh` 显式补 `>=0.3.0-rc.5 <0.4.0` 段（`<0.4.0 || >=0.3.0-rc.5 <0.4.0`）。仅元数据，无运行时行为改动。
 >
 > **DSH 0.3 路由鉴权修复（2026-12-29，0.12.28）**：`/trace-inspect/api/tool-audit` 与 `/events`、`/attachment`、`/tool-detail` 显式声明 `auth: loopbackRouteAuth`（loopback 同源 → `anonymous`；其余 → `deny`）。DSH 0.3 的默认 `required` 曾把 dsh-commander 换代时的无 cookie 本机 POST 401 拦截在 handler 之外。完全退出重开 DSH 后生效；只有之后的新轮换 / 新绑定会新写审计记录。
@@ -318,7 +320,7 @@ client（浏览器）  inject: ['sessions','uiConversation','betterSidebar']（�
 |---|---|
 | 平台（主线） | DSH 0.2.0-rc.x（DSH Desktop 2.0.17 内置运行时实测；web/desktop profile）；DSH 0.3.0-rc.3（0.12.23 适配：已在 DSH 0.3.0-rc.3 隔离 profile 实机验证通过，2026-12-19：`desc-inject` 探针 12/12 + 「轮次轨迹」页签实际渲染无错误；辅助 better-sidebar 0.35.1） |
 | 平台（回退兼容） | DSH 0.1.2-rc.1 / 0.1.1-rc.x（stable 线） |
-| 引擎 / peer | `engines.dsh: "<0.4.0 \|\| >=0.3.0-rc.5 <0.4.0"`、`engines.node: ">=18"`；`dsh-better-sidebar`（可选 peer，`>=0.17.0`；未装则 inert）、`react`（`^18.2.0 \|\| ^19.0.0`，DSH client 种子注入） |
+| 引擎 / peer | `engines.dsh: "<0.4.0 \|\| >=0.3.0-rc.5 <0.4.0 \|\| >=0.4.0-rc.2 <=0.4.0"`、`engines.node: ">=18"`；`dsh-better-sidebar`（可选 peer，`>=0.17.0`；未装则 inert）、`react`（`^18.2.0 \|\| ^19.0.0`，DSH client 种子注入） |
 | 构建 | TypeScript + esbuild，无运行时 npm 依赖 |
 | 测试 | vitest 746 用例 / 27 文件（fold / folder / detail / wire / json-tree / markdown / zoom / attachment / detail-styles / jump / tab / host / desc-inject + 两组独立对抗验收） |
 

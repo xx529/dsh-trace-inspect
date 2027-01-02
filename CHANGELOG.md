@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.12.30] - 2027-01-02
+
+### Changed
+
+- **DSH 0.4.0-rc.2 兼容声明与回归**：`engines.dsh` 补 `>=0.4.0-rc.2 <=0.4.0`（不含 0.4.1-alpha.*）。
+  静态排查未发现需改的已移除 API（`sessionQuery.readSession/listEvents`、`sessions.binding/list`、`webServer.register`、
+  `commands.register` 在 rc.2 仍在）；隔离 rc.2 实跑 Host active、`/trace-inspect/api/events` 与 `tool-audit` 200，
+  页面加载 Client bundle 无 pageerror；better-sidebar 0.37.0 下「轮次轨迹」页签在真实会话中可打开。无运行时行为改动。
+- `pnpm typecheck`、`pnpm test`、`pnpm build`、`pnpm check:lib` 通过。
+
 ## [0.12.29] - 2027-01-02
 
 ### Changed
